@@ -296,6 +296,70 @@ async function boot() {
   let activeLinkRanges = [];
   let lastAutoCmd = "";
   let uriEpoch = 0;
+  let saveTimer = null;
+  let restoring = false;
+
+  const STORAGE_PREFIX = "polyglot_ide_v1:";
+  const storageKeyFor = (tplId) => `${STORAGE_PREFIX}ws:${tplId}`;
+
+  function setSaveIndicator(text) {
+    const el = $("sb-save");
+    if (el) el.textContent = text;
+  }
+
+  function saveNow({ flash = false } = {}) {
+    if (restoring || !currentTpl) return;
+    if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
+    try {
+      const edits = {};
+      for (const p of allPaths) {
+        const val = models.get(p)?.getValue();
+        if (val !== undefined && (userFiles.has(p) || val !== baseFiles[p])) {
+          edits[p] = val;
+        }
+      }
+      const payload = {
+        edits,
+        userFiles: [...userFiles],
+        openTabs,
+        activePath,
+        expandedDirs: [...expandedDirs],
+        runCmd: $("run-cmd")?.value || "",
+        savedAt: Date.now(),
+      };
+      localStorage.setItem(storageKeyFor(currentTpl.id), JSON.stringify(payload));
+      localStorage.setItem(`${STORAGE_PREFIX}active_tpl`, currentTpl.id);
+      setSaveIndicator(flash ? "Saved ✓" : "Saved");
+      if (flash) {
+        setTimeout(() => {
+          if ($("sb-save")?.textContent === "Saved ✓") setSaveIndicator("Saved");
+        }, 1200);
+      }
+    } catch (err) {
+      setSaveIndicator("Save failed (storage full)");
+      console.warn("Auto-save failed:", err);
+    }
+  }
+
+  function scheduleSave() {
+    if (restoring) return;
+    setSaveIndicator("Saving…");
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveNow(), 300);
+  }
+
+  function clearSavedTemplate(tplId) {
+    try { localStorage.removeItem(storageKeyFor(tplId)); } catch {}
+  }
+
+  function readSavedTemplate(tplId) {
+    try {
+      const raw = localStorage.getItem(storageKeyFor(tplId));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
 
   const isDirty = (p) => userFiles.has(p) || (models.has(p) && models.get(p).getValue() !== baseFiles[p]);
   const anyDirty = (list) => (list || []).some((p) => isDirty(p));
@@ -379,9 +443,11 @@ async function boot() {
     renderTabs();
     renderTree();
     updateCallsiteDecorations();
+    scheduleSave();
   });
 
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runFromTopBar());
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveNow({ flash: true }));
 
   function syncFromBazel() {
     const buildModel = models.get("BUILD.bazel");
@@ -413,6 +479,7 @@ async function boot() {
     renderTabs();
     renderTree();
     updateCallsiteDecorations();
+    scheduleSave();
     editor.focus();
   }
 
@@ -426,6 +493,7 @@ async function boot() {
       if (activePath) openFile(activePath);
     } else {
       renderTabs();
+      scheduleSave();
     }
   }
 
@@ -541,6 +609,7 @@ async function boot() {
     allPaths.sort();
     userFiles.add(clean);
     openFile(clean);
+    saveNow();
     setStatus(`Created ${clean}`, "ok");
     return true;
   }
@@ -558,11 +627,16 @@ async function boot() {
     renderTabs();
     renderTree();
     syncFromBazel();
+    saveNow();
     setStatus(`Deleted ${path}`, "");
   }
 
-  function loadTemplate(tplId) {
+  function loadTemplate(tplId, { reset = false } = {}) {
     if (runningId !== null) stopRunning();
+    if (!reset && currentTpl && models.size > 0) saveNow();
+    if (reset) clearSavedTemplate(tplId);
+
+    restoring = true;
     currentTpl = IDE_TEMPLATES[tplId] || IDE_TEMPLATES.fib;
     uriEpoch++;
 
@@ -575,24 +649,57 @@ async function boot() {
     userFiles = new Set();
     expandedDirs = new Set(["abi", "glue", "src"]);
 
+    const saved = reset ? null : readSavedTemplate(currentTpl.id);
+
     for (const p of allPaths) {
+      const text = saved && saved.edits && typeof saved.edits[p] === "string" ? saved.edits[p] : baseFiles[p];
       const uri = monaco.Uri.parse(`file:///ws${uriEpoch}/${p}`);
-      models.set(p, monaco.editor.createModel(baseFiles[p], fileInfo(p).monaco, uri));
+      models.set(p, monaco.editor.createModel(text, fileInfo(p).monaco, uri));
     }
 
-    openTabs = currentTpl.openTabs.filter((p) => models.has(p));
-    activePath = models.has(currentTpl.active) ? currentTpl.active : allPaths[0];
+    if (saved && Array.isArray(saved.userFiles)) {
+      for (const up of saved.userFiles) {
+        if (!models.has(up) && saved.edits && typeof saved.edits[up] === "string") {
+          const uri = monaco.Uri.parse(`file:///ws${uriEpoch}/${up}`);
+          models.set(up, monaco.editor.createModel(saved.edits[up], fileInfo(up).monaco, uri));
+          allPaths.push(up);
+          userFiles.add(up);
+        }
+      }
+      allPaths.sort();
+    }
+
+    if (saved && Array.isArray(saved.expandedDirs)) {
+      expandedDirs = new Set(saved.expandedDirs);
+    }
+
+    const savedTabs = saved && Array.isArray(saved.openTabs)
+      ? saved.openTabs.filter((p) => models.has(p))
+      : [];
+    openTabs = savedTabs.length ? savedTabs : currentTpl.openTabs.filter((p) => models.has(p));
+    activePath = saved && saved.activePath && models.has(saved.activePath)
+      ? saved.activePath
+      : (models.has(currentTpl.active) ? currentTpl.active : allPaths[0]);
 
     $("tpl-select").value = currentTpl.id;
     $("gh-link").href = currentTpl.githubUrl;
-    $("run-cmd").value = currentTpl.defaultCommand;
+    const restoredCmd = saved && typeof saved.runCmd === "string" && saved.runCmd.trim()
+      ? saved.runCmd
+      : currentTpl.defaultCommand;
+    $("run-cmd").value = restoredCmd;
     lastAutoCmd = currentTpl.defaultCommand;
     $("term-input").placeholder = `${currentTpl.defaultCommand} | bazel query //... | bazel clean`;
-    $("vsc-output").textContent = `$ ${currentTpl.defaultCommand}\nReady (${currentTpl.label}). Edit files or add new ones with +, then press ▶ Run (or Cmd/Ctrl+Enter).\n`;
+    const restoredNote = saved && Object.keys(saved.edits || {}).length
+      ? ` (restored ${Object.keys(saved.edits).length} auto-saved file${Object.keys(saved.edits).length === 1 ? "" : "s"})`
+      : "";
+    $("vsc-output").textContent = `$ ${restoredCmd}\nReady (${currentTpl.label}${restoredNote}). Edit files or add new ones with +, then press ▶ Run (or Cmd/Ctrl+Enter).\n`;
     setStatus("");
+    setSaveIndicator(saved ? "Saved" : "Auto-save on");
 
     syncFromBazel();
     openFile(activePath);
+    restoring = false;
+    try { localStorage.setItem(`${STORAGE_PREFIX}active_tpl`, currentTpl.id); } catch {}
   }
 
   function parseRunArgs(rawCmd, plan) {
@@ -736,8 +843,8 @@ async function boot() {
     if (!cmd) return;
     if (cmd === "clear") { $("vsc-output").textContent = ""; return; }
     if (cmd === "reset") {
-      loadTemplate(currentTpl.id);
-      logOut("Workspace reset to template defaults.");
+      loadTemplate(currentTpl.id, { reset: true });
+      logOut("Workspace reset to template defaults (cleared saved edits).");
       return;
     }
     if (cmd === "bazel clean") {
@@ -787,9 +894,15 @@ async function boot() {
 
   // Events: Titlebar
   $("tpl-select").addEventListener("change", (e) => loadTemplate(e.target.value));
+  $("run-cmd").addEventListener("input", () => scheduleSave());
   $("run-form").addEventListener("submit", (e) => {
     e.preventDefault();
+    saveNow();
     runFromTopBar();
+  });
+  $("btn-reset-ws").addEventListener("click", () => {
+    loadTemplate(currentTpl.id, { reset: true });
+    setStatus("Reset workspace to defaults", "");
   });
 
   // Events: Explorer (+ New File, Delete user file, open file, toggle dir)
@@ -835,6 +948,7 @@ async function boot() {
       const p = dir.dataset.dir;
       if (expandedDirs.has(p)) expandedDirs.delete(p); else expandedDirs.add(p);
       renderTree();
+      scheduleSave();
       return;
     }
     const f = e.target.closest("[data-file]");
@@ -889,7 +1003,9 @@ async function boot() {
   });
   window.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") { e.preventDefault(); openQO(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow({ flash: true }); }
   });
+  window.addEventListener("beforeunload", () => saveNow());
 
   // Resizable splitters
   $("vsplit").addEventListener("mousedown", (e) => {
@@ -909,7 +1025,12 @@ async function boot() {
     window.addEventListener("mouseup", up);
   });
 
-  loadTemplate("fib");
+  let initialTpl = "fib";
+  try {
+    const savedTpl = localStorage.getItem(`${STORAGE_PREFIX}active_tpl`);
+    if (savedTpl && savedTpl in IDE_TEMPLATES) initialTpl = savedTpl;
+  } catch {}
+  loadTemplate(initialTpl);
 }
 
 boot().catch((err) => {

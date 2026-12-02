@@ -36,7 +36,10 @@
       <aside class="vsc-sidebar" id="vsc-sidebar" aria-label="Explorer">
         <div class="vsc-side-head">
           <span>EXPLORER</span>
-          <button type="button" class="vsc-icon-btn" id="btn-new-file" title="New File… (e.g. src/helper.c, src/util.py, src/Helper.java)">+</button>
+          <span>
+            <button type="button" class="vsc-icon-btn" id="btn-reset-ws" title="Reset template to defaults (clears saved edits)">↺</button>
+            <button type="button" class="vsc-icon-btn" id="btn-new-file" title="New File… (e.g. src/helper.c, src/util.py, src/Helper.java)">+</button>
+          </span>
         </div>
         <div class="vsc-newfile" id="newfile-row" hidden>
           <input type="text" id="newfile-input" placeholder="src/helper.c" autocomplete="off" spellcheck="false" aria-label="New file path">
@@ -76,6 +79,7 @@ Ready. Edit BUILD.bazel, abi/fib_abi.h, glue/*, or src/* and press ▶ Run (or C
       <div class="vsc-sb-left">
         <span class="vsc-sb-remote">⌘ bazel-wasm</span>
         <span id="sb-target">//:polyglot_fib</span>
+        <span id="sb-save">Auto-save on</span>
       </div>
       <div class="vsc-sb-right">
         <span id="sb-cursor">Ln 1, Col 1</span>
