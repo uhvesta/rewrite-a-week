@@ -1,0 +1,13 @@
+exports_files(
+    ["toolchain.bzl"],
+    visibility = ["//:__pkg__"],
+)
+
+filegroup(
+    name = "starlark",
+    srcs = [
+        "BUILD.bazel",
+        "toolchain.bzl",
+    ],
+    tags = ["starlark"],
+)

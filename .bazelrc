@@ -1,0 +1,43 @@
+startup --host_jvm_args=-Xmx2560m
+
+common --enable_platform_specific_config
+common --repo_contents_cache_gc_max_age=7d
+common --repo_contents_cache_gc_idle_delay=1m
+
+# On Linux, build static musl binaries for the host CPU by default.
+build:linux --platforms=//bazel/platforms:linux_host
+build:linux --extra_execution_platforms=@platforms//host,//bazel/platforms:linux_host
+
+# Hermetic verification on macOS: fail if any action reads Xcode, CLT, or /usr/bin/xcrun.
+build:no_xcode --sandbox_block_path=/Applications
+build:no_xcode --sandbox_block_path=/Library/Developer
+build:no_xcode --sandbox_block_path=/usr/bin/xcrun
+build:no_xcode --sandbox_block_path=/usr/bin/xcode-select
+build:no_xcode --worker_sandboxing
+
+# Cross-compilation configs.
+build:macos_arm64 --platforms=//bazel/platforms:macos_arm64
+build:linux_arm64 --platforms=//bazel/platforms:linux_arm64
+build:linux_x86_64 --platforms=//bazel/platforms:linux_x86_64
+build:linux_arm64_gnu --platforms=//bazel/platforms:linux_arm64_gnu
+build:linux_x86_64_gnu --platforms=//bazel/platforms:linux_x86_64_gnu
+build:wasm32 --platforms=//bazel/platforms:wasm32
+
+# Static Go binaries on musl; dynamic on macOS / glibc.
+build:linux --@rules_go//go/config:static
+build:linux_arm64 --@rules_go//go/config:static
+build:linux_x86_64 --@rules_go//go/config:static
+build:macos_arm64 --no@rules_go//go/config:static
+build:linux_arm64_gnu --no@rules_go//go/config:static
+build:linux_x86_64_gnu --no@rules_go//go/config:static
+
+# Java: always use hermetic remote JDK 21 (never host JDK).
+build --java_language_version=21
+build --java_runtime_version=remotejdk_21
+build --tool_java_language_version=21
+build --tool_java_runtime_version=remotejdk_21
+
+# Python: use the pure shell bootstrap so py_binary never invokes /usr/bin/python3.
+build --@rules_python//python/config_settings:bootstrap_impl=script
+
+try-import %workspace%/user.bazelrc

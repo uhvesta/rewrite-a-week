@@ -1,0 +1,18 @@
+exports_files([
+    "compiler.BUILD.bazel",
+    "macos_sdk.BUILD.bazel",
+    "macos_sdks.json",
+    "rules_swift_no_xcrun.patch",
+    "rules_swift_plugin_entry_point.patch",
+    "swift_versions.json",
+])
+
+toolchain_type(
+    name = "swift_format_toolchain_type",
+    visibility = ["//visibility:public"],
+)
+
+toolchain_type(
+    name = "swiftlint_toolchain_type",
+    visibility = ["//visibility:public"],
+)

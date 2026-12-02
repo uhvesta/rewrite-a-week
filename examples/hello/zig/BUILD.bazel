@@ -1,0 +1,7 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary")
+
+zig_binary(
+    name = "hello_zig",
+    main = "main.zig",
+    visibility = ["//examples/hello:__pkg__"],
+)

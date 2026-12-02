@@ -1,0 +1,8 @@
+load("@rules_java//java:java_binary.bzl", "java_binary")
+
+java_binary(
+    name = "hello_java",
+    srcs = ["Main.java"],
+    main_class = "Main",
+    visibility = ["//examples/hello:__pkg__"],
+)

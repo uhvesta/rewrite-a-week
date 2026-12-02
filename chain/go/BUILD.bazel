@@ -1,0 +1,10 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "go_part",
+    srcs = ["go_part.go"],
+    cdeps = ["//chain:polyglot_abi_hdr"],
+    cgo = True,
+    linkmode = "c-shared",
+    visibility = ["//chain:__pkg__"],
+)

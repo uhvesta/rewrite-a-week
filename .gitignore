@@ -1,0 +1,15 @@
+bazel-*
+user.bazelrc
+target/
+site/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# Generated playground WASM assets (built by scripts/build-playground.sh)
+docs/playground/*.wasm
+docs/playground/*.wasm.gz
+docs/playground/*.bin.gz
+docs/playground/*.class
+docs/playground/wasm_exec.js
+docs/playground/sizes.json

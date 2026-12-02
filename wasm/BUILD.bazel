@@ -1,0 +1,117 @@
+load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/toolchains/js:defs.bzl", "js_binary")
+load("//bazel/toolchains/wasm:defs.bzl", "cc_wasm_module", "swift_wasm_module", "wasm32_artifact", "zig_wasm_module")
+
+package(default_visibility = ["//visibility:public"])
+
+# 1. C -> c_hop.wasm (hermetic @llvm clang --target=wasm32 + wasm-ld)
+cc_wasm_module(
+    name = "c_hop",
+    exports = ["c_hop"],
+    src = "c_hop.c",
+)
+
+# 2. C++ -> cpp_hop.wasm (hermetic @llvm clang++ --target=wasm32 + wasm-ld)
+cc_wasm_module(
+    name = "cpp_hop",
+    exports = ["cpp_hop"],
+    src = "cpp_hop.cc",
+)
+
+# 3. Rust -> rust_hop.wasm (hermetic @rules_rust wasm32-unknown-unknown)
+rust_shared_library(
+    name = "rust_hop_raw",
+    srcs = ["rust_hop.rs"],
+    crate_root = "rust_hop.rs",
+    edition = "2024",
+    rustc_flags = [
+        "-C",
+        "opt-level=z",
+    ],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)
+
+wasm32_artifact(
+    name = "rust_hop",
+    out_name = "rust_hop.wasm",
+    target = ":rust_hop_raw",
+)
+
+# 4. Zig -> zig_hop.wasm (hermetic @rules_zig wasm32-freestanding)
+zig_wasm_module(
+    name = "zig_hop",
+    src = "zig_hop.zig",
+)
+
+# 5. Swift -> swift_hop.wasm (hermetic swiftc 6.4.2 Embedded WASM + @llvm wasm-ld)
+swift_wasm_module(
+    name = "swift_hop",
+    exports = ["swift_hop"],
+    src = "swift_hop.swift",
+)
+
+# 6. Java -> PolyglotHopWasm.class (from //wasm/java:polyglot_hop_wasm_jar) + minijvm.wasm
+rust_shared_library(
+    name = "minijvm_raw",
+    srcs = ["minijvm/minijvm.rs"],
+    crate_root = "minijvm/minijvm.rs",
+    edition = "2024",
+    rustc_flags = [
+        "-C",
+        "opt-level=z",
+    ],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)
+
+wasm32_artifact(
+    name = "minijvm",
+    out_name = "minijvm.wasm",
+    target = ":minijvm_raw",
+)
+
+# 7. In-browser C-to-WASM compiler (c2wasm.wasm)
+rust_shared_library(
+    name = "c2wasm_raw",
+    srcs = ["c2wasm/c2wasm.rs"],
+    crate_root = "c2wasm/c2wasm.rs",
+    edition = "2024",
+    rustc_flags = [
+        "-C",
+        "opt-level=z",
+    ],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)
+
+wasm32_artifact(
+    name = "c2wasm",
+    out_name = "c2wasm.wasm",
+    target = ":c2wasm_raw",
+)
+
+filegroup(
+    name = "all_wasm_modules",
+    srcs = [
+        ":c2wasm",
+        ":c_hop",
+        ":cpp_hop",
+        ":minijvm",
+        ":rust_hop",
+        ":swift_hop",
+        ":zig_hop",
+        "//wasm/java:polyglot_hop_wasm_jar",
+    ],
+)
+
+js_binary(
+    name = "wasm_e2e_runner",
+    data = [":all_wasm_modules"],
+    entry_point = "wasm_e2e_test.mjs",
+)
+
+sh_test(
+    name = "wasm_e2e_test",
+    srcs = ["wasm_e2e_test.sh"],
+    args = ["$(rootpath :wasm_e2e_runner)"],
+    data = [":wasm_e2e_runner"],
+)

@@ -1,0 +1,28 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "all_9_toolchains_test",
+    srcs = ["hello_test.sh"],
+    args = [
+        "$(rootpath //examples/hello/c:hello_c)",
+        "$(rootpath //examples/hello/cpp:hello_cpp)",
+        "$(rootpath //examples/hello/rust:hello_rust)",
+        "$(rootpath //examples/hello/zig:hello_zig)",
+        "$(rootpath //examples/hello/swift:hello_swift)",
+        "$(rootpath //examples/hello/go:hello_go)",
+        "$(rootpath //examples/hello/python:hello_python)",
+        "$(rootpath //examples/hello/js:hello_js)",
+        "$(rootpath //examples/hello/java:hello_java)",
+    ],
+    data = [
+        "//examples/hello/c:hello_c",
+        "//examples/hello/cpp:hello_cpp",
+        "//examples/hello/go:hello_go",
+        "//examples/hello/java:hello_java",
+        "//examples/hello/js:hello_js",
+        "//examples/hello/python:hello_python",
+        "//examples/hello/rust:hello_rust",
+        "//examples/hello/swift:hello_swift",
+        "//examples/hello/zig:hello_zig",
+    ],
+)

@@ -1,0 +1,83 @@
+#ifndef CHAIN_POLYGLOT_ABI_H_
+#define CHAIN_POLYGLOT_ABI_H_
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// All 9 languages participating in the in-process FFI chain.
+typedef enum PolyglotLang {
+    LANG_C          = 0,
+    LANG_CPP        = 1,
+    LANG_RUST       = 2,
+    LANG_ZIG        = 3,
+    LANG_SWIFT      = 4,
+    LANG_GO         = 5,
+    LANG_PYTHON     = 6,
+    LANG_JAVASCRIPT = 7,
+    LANG_JAVA       = 8,
+    LANG_COUNT      = 9
+} PolyglotLang;
+
+// Passed by pointer through every single hop on the unbroken native call stack.
+typedef struct PolyglotCtx {
+    const int32_t *chain;
+    int32_t chain_len;
+    int32_t step;
+    int32_t depth;
+    int32_t max_depth;
+    int64_t value;
+    char *trace;
+    int32_t trace_len;
+    int32_t trace_cap;
+    char error[512];
+} PolyglotCtx;
+
+typedef int32_t (*polyglot_hop_fn)(PolyglotCtx *ctx);
+typedef void (*polyglot_trace_fn)(PolyglotCtx *ctx, const char *line);
+
+// Core dispatcher & helpers (chain/dispatcher.c).
+int32_t polyglot_dispatch(PolyglotCtx *ctx);
+int32_t polyglot_next(PolyglotCtx *ctx);
+void polyglot_trace_append(PolyglotCtx *ctx, const char *line);
+void polyglot_set_error(PolyglotCtx *ctx, const char *msg);
+const char *polyglot_lang_name(int32_t lang_id);
+
+// Context accessors (convenient for Python ctypes / Java JNI / JS N-API).
+int32_t polyglot_ctx_step(const PolyglotCtx *ctx);
+int32_t polyglot_ctx_depth(const PolyglotCtx *ctx);
+int64_t polyglot_ctx_get_value(const PolyglotCtx *ctx);
+void polyglot_ctx_set_value(PolyglotCtx *ctx, int64_t value);
+
+// Register a runtime callback for a language (used by Node.js N-API, etc.).
+void polyglot_register_handler(int32_t lang_id, polyglot_hop_fn fn);
+
+// Execute an entire chain and collect the final value, peak stack depth, and trace.
+int32_t polyglot_run_chain(
+    const int32_t *chain,
+    int32_t chain_len,
+    int64_t initial_value,
+    int64_t *out_value,
+    int32_t *out_max_depth,
+    char *out_trace,
+    int32_t out_trace_cap,
+    char *out_error,
+    int32_t out_error_cap);
+
+// Per-language hop entrypoints compiled by each hermetic Bazel toolchain.
+int32_t c_hop(PolyglotCtx *ctx);
+int32_t cpp_hop(PolyglotCtx *ctx);
+int32_t rust_hop(PolyglotCtx *ctx);
+int32_t zig_hop(PolyglotCtx *ctx);
+int32_t swift_hop(PolyglotCtx *ctx);
+int32_t go_hop_bridge(PolyglotCtx *ctx);
+int32_t python_hop_bridge(PolyglotCtx *ctx);
+int32_t java_hop_bridge(PolyglotCtx *ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // CHAIN_POLYGLOT_ABI_H_

@@ -1,0 +1,162 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_java//java:java_library.bzl", "java_library")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_swift//swift:swift_interop_hint.bzl", "swift_interop_hint")
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_zig//zig:defs.bzl", "zig_static_library")
+load("//bazel/toolchains/js:defs.bzl", "js_binary", "node_api_headers")
+
+package(default_visibility = ["//visibility:public"])
+
+# Shared C ABI header visible to every language (including Swift via modulemap).
+cc_library(
+    name = "polyglot_abi_hdr",
+    hdrs = ["polyglot_abi.h"],
+    aspect_hints = [":polyglot_abi_swift"],
+)
+
+swift_interop_hint(
+    name = "polyglot_abi_swift",
+    module_name = "PolyglotAbi",
+)
+
+# 1. C hop
+cc_library(
+    name = "c_part",
+    srcs = ["c_part.c"],
+    deps = [":polyglot_abi_hdr"],
+    alwayslink = True,
+)
+
+# 2. C++ hop (LLVM libc++)
+cc_library(
+    name = "cpp_part",
+    srcs = ["cpp_part.cc"],
+    deps = [":polyglot_abi_hdr"],
+    alwayslink = True,
+)
+
+# 3. Rust hop
+rust_static_library(
+    name = "rust_part",
+    srcs = ["rust_part.rs"],
+    crate_root = "rust_part.rs",
+)
+
+# 4. Zig hop
+zig_static_library(
+    name = "zig_part",
+    main = "zig_part.zig",
+)
+
+# 5. Swift hop (compiled by hermetic swift.org 6.4.2, exports @_cdecl("swift_hop"))
+swift_library(
+    name = "swift_part",
+    srcs = ["swift_part.swift"],
+    module_name = "PolyglotSwift",
+    deps = [":polyglot_abi_hdr"],
+    alwayslink = True,
+)
+
+# 6. Go hop bridge (dlopens //chain/go:go_part c-shared Go library)
+cc_library(
+    name = "go_bridge",
+    srcs = ["go_bridge.c"],
+    deps = [":polyglot_abi_hdr"],
+)
+
+# 7. Python hop bridge (dlopens hermetic libpython3.14 & invokes polyglot_py.py)
+cc_library(
+    name = "python_bridge",
+    srcs = ["python_bridge.c"],
+    deps = [
+        ":polyglot_abi_hdr",
+        "@rules_python//python/cc:current_py_cc_headers",
+    ],
+)
+
+# 8. Java hop (OpenJDK 21 JAR + JNI bridge dlopening hermetic libjvm)
+java_library(
+    name = "java_part",
+    srcs = ["PolyglotHop.java"],
+)
+
+cc_library(
+    name = "java_bridge",
+    srcs = ["java_bridge.c"],
+    deps = [
+        ":polyglot_abi_hdr",
+        "@rules_java//toolchains:jni",
+    ],
+)
+
+# Core dispatcher combining C, C++, Rust, Zig, Swift, Go, Python, and Java bridges.
+cc_library(
+    name = "dispatcher",
+    srcs = ["dispatcher.c"],
+    deps = [
+        ":c_part",
+        ":cpp_part",
+        ":go_bridge",
+        ":java_bridge",
+        ":polyglot_abi_hdr",
+        ":python_bridge",
+        ":rust_part",
+        ":swift_part",
+        ":zig_part",
+    ],
+)
+
+# 9. JavaScript (Node.js N-API .node native addon) linking all native layers.
+node_api_headers(
+    name = "node_api_hdrs",
+)
+
+cc_binary(
+    name = "polyglot_napi.node",
+    srcs = ["js_napi.cc"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-Wl,-undefined,dynamic_lookup",
+        ],
+        "//conditions:default": [
+            "-ldl",
+        ],
+    }),
+    linkshared = True,
+    deps = [
+        ":dispatcher",
+        ":node_api_hdrs",
+        ":polyglot_abi_hdr",
+    ],
+)
+
+# Unified 9-language runner hosted by hermetic Node.js v24.
+js_binary(
+    name = "polyglot_chain",
+    data = [
+        ":java_part",
+        ":polyglot_napi.node",
+        "polyglot_py.py",
+        "//chain/go:go_part",
+    ],
+    entry_point = "run_chain.mjs",
+    env = {
+        "GODEBUG": "asyncpreemptoff=1",
+        "POLYGLOT_NAPI_ADDON": "$(rootpath :polyglot_napi.node)",
+        "POLYGLOT_GO_LIB": "$(rootpath //chain/go:go_part)",
+        "POLYGLOT_JAVA_JAR": "$(rootpath :java_part)",
+        "POLYGLOT_PY_DIR": "chain",
+    },
+    include_java_runtime = True,
+    include_python_runtime = True,
+)
+
+sh_test(
+    name = "polyglot_chain_test",
+    srcs = ["chain_test.sh"],
+    args = ["$(rootpath :polyglot_chain)"],
+    data = [":polyglot_chain"],
+)

@@ -1,0 +1,67 @@
+site_name: polyglot-chain
+site_description: Nine hermetic Bazel language toolchains calling each other in one unbroken FFI stack — native and in-browser WebAssembly.
+site_url: https://uhvesta.github.io/rewrite-a-week/
+repo_name: uhvesta/rewrite-a-week
+repo_url: https://github.com/uhvesta/rewrite-a-week
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.instant
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+plugins:
+  - search
+
+extra_css:
+  - playground/playground.css
+
+extra_javascript:
+  - path: playground/playground.js
+    type: module
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Playground: playground.md
+  - Toolchains: toolchains.md
+  - Architecture: architecture.md
