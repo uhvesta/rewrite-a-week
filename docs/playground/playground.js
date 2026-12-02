@@ -832,30 +832,118 @@ function makeCallsitePlugin(getActiveTab) {
   );
 }
 
+const GITHUB_REPO = "https://github.com/uhvesta/rewrite-a-week";
+
+const WORKSPACE_TEMPLATES = {
+  fib: {
+    id: "fib",
+    title: "Fibonacci Ring",
+    subtitle: "9-Lang Direct Recursion · C → C++ → JS → … → Java ↺ C",
+    folder: "examples/fib",
+    wasmFolder: "wasm",
+    langFiles: [
+      { key: "c",          name: "c_fib.c",         repoPath: "examples/fib/c_fib.c",        edge: "→ C++" },
+      { key: "cpp",        name: "cpp_fib.cc",      repoPath: "examples/fib/cpp_fib.cc",     edge: "→ JS" },
+      { key: "javascript", name: "js_fib.mjs",      repoPath: "examples/fib/run_fib.mjs",    edge: "→ Rust" },
+      { key: "rust",       name: "rust_fib.rs",     repoPath: "examples/fib/rust_fib.rs",    edge: "→ Zig" },
+      { key: "zig",        name: "zig_fib.zig",     repoPath: "examples/fib/zig_fib.zig",    edge: "→ Swift" },
+      { key: "swift",      name: "swift_fib.swift", repoPath: "examples/fib/swift_fib.swift",edge: "→ Go" },
+      { key: "go",         name: "go/go_fib.go",    repoPath: "examples/fib/go/go_fib.go",   edge: "→ Py" },
+      { key: "python",     name: "py_fib.py",       repoPath: "examples/fib/py_fib.py",      edge: "→ Java" },
+      { key: "java",       name: "JavaFib.java",    repoPath: "examples/fib/JavaFib.java",   edge: "↺ C" },
+    ],
+    glueFiles: [
+      { name: "fib_abi.h",      repoPath: "examples/fib/fib_abi.h",      desc: "Shared FibResult ABI",   cmLang: cpp,  color: "#607d8b" },
+      { name: "js_napi.cc",     repoPath: "examples/fib/js_napi.cc",     desc: "C++ → JS N-API bridge",  cmLang: cpp,  color: "#f1e05a" },
+      { name: "go_bridge.c",    repoPath: "examples/fib/go_bridge.c",    desc: "Swift → Go c-shared",    cmLang: cpp,  color: "#00add8" },
+      { name: "py_bridge.c",    repoPath: "examples/fib/py_bridge.c",    desc: "Go → CPython GIL",       cmLang: cpp,  color: "#3572a5" },
+      { name: "java_bridge.c",  repoPath: "examples/fib/java_bridge.c",  desc: "Py → OpenJDK JNI",       cmLang: cpp,  color: "#b07219" },
+      { name: "fib_trace.rs",   repoPath: "examples/fib/fib_trace.rs",   desc: "Rust call-tree tracer",  cmLang: rust, color: "#dea584" },
+      { name: "BUILD.bazel",    repoPath: "examples/fib/BUILD.bazel",    desc: "9-toolchain Bazel",      cmLang: python, color: "#43a047" },
+      { name: "go/BUILD.bazel", repoPath: "examples/fib/go/BUILD.bazel", desc: "Go c-shared target",     cmLang: python, color: "#43a047" },
+    ],
+  },
+  chain: {
+    id: "chain",
+    title: "Tagged-Union Chain",
+    subtitle: "Any Order · Int | Pair | Ratio ADT · 9x9 Matrix",
+    folder: "chain",
+    wasmFolder: "wasm",
+    langFiles: [
+      { key: "javascript", name: "run_chain.mjs",   repoPath: "chain/run_chain.mjs",   edge: "ADT" },
+      { key: "c",          name: "c_part.c",        repoPath: "chain/c_part.c",        edge: "ADT" },
+      { key: "cpp",        name: "cpp_part.cc",     repoPath: "chain/cpp_part.cc",     edge: "variant" },
+      { key: "rust",       name: "rust_part.rs",    repoPath: "chain/rust_part.rs",    edge: "enum" },
+      { key: "zig",        name: "zig_part.zig",    repoPath: "chain/zig_part.zig",    edge: "union" },
+      { key: "swift",      name: "swift_part.swift",repoPath: "chain/swift_part.swift",edge: "enum" },
+      { key: "go",         name: "go/go_part.go",   repoPath: "chain/go/go_part.go",   edge: "sealed" },
+      { key: "python",     name: "polyglot_py.py",  repoPath: "chain/polyglot_py.py",  edge: "match" },
+      { key: "java",       name: "PolyglotHop.java",repoPath: "chain/PolyglotHop.java",edge: "record" },
+    ],
+    glueFiles: [
+      { name: "polyglot_abi.h", repoPath: "chain/polyglot_abi.h",  desc: "16-byte tagged union",  cmLang: cpp,  color: "#607d8b" },
+      { name: "dispatcher.rs",  repoPath: "chain/dispatcher.rs",   desc: "Rust FFI dispatcher",   cmLang: rust, color: "#dea584" },
+      { name: "js_napi.cc",     repoPath: "chain/js_napi.cc",      desc: "Node.js N-API addon",   cmLang: cpp,  color: "#f1e05a" },
+      { name: "go_bridge.c",    repoPath: "chain/go_bridge.c",     desc: "Go c-shared loader",    cmLang: cpp,  color: "#00add8" },
+      { name: "python_bridge.c",repoPath: "chain/python_bridge.c", desc: "CPython GIL bridge",    cmLang: cpp,  color: "#3572a5" },
+      { name: "java_bridge.c",  repoPath: "chain/java_bridge.c",   desc: "OpenJDK JNI bridge",    cmLang: cpp,  color: "#b07219" },
+      { name: "BUILD.bazel",    repoPath: "chain/BUILD.bazel",     desc: "9-toolchain Bazel",     cmLang: python, color: "#43a047" },
+      { name: "go/BUILD.bazel", repoPath: "chain/go/BUILD.bazel",  desc: "Go c-shared target",    cmLang: python, color: "#43a047" },
+    ],
+  },
+};
+
+let repoFilesCache = null;
+async function loadRepoFiles() {
+  if (repoFilesCache) return repoFilesCache;
+  try {
+    const resp = await fetch(asset("repo_files.json"));
+    repoFilesCache = resp.ok ? await resp.json() : {};
+  } catch {
+    repoFilesCache = {};
+  }
+  return repoFilesCache;
+}
+
 function mount(root) {
   if (root.dataset.mounted) return;
   root.dataset.mounted = "1";
 
   ensureCrossOriginIsolation();
 
-  let appMode = "fib"; // "fib" (default: 9-lang direct mutual recursion) | "chain" (custom chain lab)
+  let appMode = "fib"; // "fib" (default) | "chain"
   let chain = [...PRESETS[0].chain];
-  let activeTab = "cpp"; // Start on C++ so users immediately see C++ directly calling js_fib!
+  let activeFile = { kind: "lang", key: "cpp" }; // Start on cpp_fib.cc so C++ -> js_fib() is front and center!
   const chainSources = { ...DEFAULT_SOURCES };
   const fibSources = { ...FIB_DEFAULT_SOURCES };
+  let repoFiles = {};
   let runningId = null;
 
+  const activeTemplate = () => WORKSPACE_TEMPLATES[appMode];
   const activeSources = () => (appMode === "fib" ? fibSources : chainSources);
   const activeDefaults = () => (appMode === "fib" ? FIB_DEFAULT_SOURCES : DEFAULT_SOURCES);
 
   root.innerHTML = `
-    <div class="pg-modebar" role="tablist" aria-label="Playground mode">
-      <button type="button" class="pg-mode-btn is-active" data-mode="fib">
-        Fibonacci <span class="pg-mode-sub">9-Lang Direct Recursion (C → C++ → JS → Rust → Zig → Swift → Go → Py → Java ↺ C)</span>
-      </button>
-      <button type="button" class="pg-mode-btn" data-mode="chain">
-        Custom Chain Lab <span class="pg-mode-sub">Build any order · Tagged Unions · 9x9 matrix</span>
-      </button>
+    <div class="pg-workspace-top">
+      <div class="pg-template-strip" role="tablist" aria-label="Workspace template">
+        <span class="pg-strip-label">Templates</span>
+        <button type="button" class="pg-mode-btn is-active" data-mode="fib">
+          <span class="pg-mode-title">Fibonacci Ring</span>
+          <span class="pg-mode-sub">9-Lang Direct Recursion · C++ calls JS</span>
+        </button>
+        <button type="button" class="pg-mode-btn" data-mode="chain">
+          <span class="pg-mode-title">Tagged-Union Chain</span>
+          <span class="pg-mode-sub">Any Order · Int | Pair | Ratio ADT</span>
+        </button>
+      </div>
+      <div class="pg-gh-links">
+        <a class="pg-gh-pill pg-gh-folder" href="${GITHUB_REPO}/tree/main/examples/fib" target="_blank" rel="noopener">
+          GitHub: <code>examples/fib/</code> ↗
+        </a>
+        <a class="pg-gh-pill" href="${GITHUB_REPO}/tree/main/wasm" target="_blank" rel="noopener">
+          <code>wasm/</code> ↗
+        </a>
+      </div>
     </div>
 
     <div class="pg-toolbar pg-toolbar--fib">
@@ -864,9 +952,9 @@ function mount(root) {
       </label>
       <div class="pg-fib-presets">
         <button type="button" class="pg-fib-quick" data-n="5">n=5 (5)</button>
-        <button type="button" class="pg-fib-quick" data-n="8">n=8 (21 · fast, no JVM)</button>
-        <button type="button" class="pg-fib-quick" data-n="9">n=9 (34 · all 9 langs)</button>
-        <button type="button" class="pg-fib-quick is-active" data-n="10">n=10 (55 · wraps Java→C!)</button>
+        <button type="button" class="pg-fib-quick" data-n="8">n=8 (21 · fast)</button>
+        <button type="button" class="pg-fib-quick" data-n="9">n=9 (34 · 9 langs)</button>
+        <button type="button" class="pg-fib-quick is-active" data-n="10">n=10 (55 · Java→C!)</button>
       </div>
       <span class="pg-spacer"></span>
       <button type="button" class="md-button md-button--primary pg-runbtn" title="Shift+Ctrl/Cmd+Enter">Run c_fib(10)</button>
@@ -888,13 +976,13 @@ function mount(root) {
 
     <div class="pg-chain-box pg-fib-ring-box">
       <div class="pg-chain-header">
-        <span class="pg-chain-title">Direct Mutual-Recursion Ring — every language calls the next language's function directly (no central hub)</span>
+        <span class="pg-chain-title">Direct Mutual-Recursion Ring — click any node or underlined call site in the IDE to jump across languages</span>
       </div>
       <div class="pg-chips pg-fib-chips">
         ${FIB_RING.map((item, idx) => {
           const l = LANG_BY_ID[item.uiId];
           return `
-            <span class="pg-chip pg-fib-chip" style="--lang-color:${l.color}" data-idx="${item.fibId}" data-key="${item.key}" title="Click to inspect ${l.name} (${item.fn} → ${item.calls})">
+            <span class="pg-chip pg-fib-chip" style="--lang-color:${l.color}" data-idx="${item.fibId}" data-key="${item.key}" title="Click to open ${l.name} (${item.fn} → ${item.calls})">
               <span class="pg-chip-step">${idx + 1}</span>
               <span class="pg-chip-name">${l.short}</span>
               <code class="pg-chip-fn">${item.fn}()</code>
@@ -915,18 +1003,32 @@ function mount(root) {
       <div class="pg-chips pg-custom-chips"></div>
     </div>
 
-    <div class="pg-tabs" role="tablist">
-      ${LANGUAGES.map((l) => `
-        <button type="button" class="pg-tab" role="tab" data-key="${l.key}" style="--lang-color:${l.color}">
-          <span class="pg-tab-dot"></span>${l.name}
-          <span class="pg-tab-badge ${l.editable ? "pg-tab-badge--live" : ""}">${l.editable ? "edit" : "wasm"}</span>
-        </button>`).join("")}
+    <div class="pg-ide">
+      <aside class="pg-sidebar" aria-label="Polyglot workspace file tree">
+        <div class="pg-sidebar-head">
+          <span class="pg-ws-name">rewrite-a-week/<strong class="pg-ws-folder">examples/fib</strong></span>
+          <a class="pg-ws-gh" href="${GITHUB_REPO}/tree/main/examples/fib" target="_blank" rel="noopener" title="Browse full folder on GitHub">GitHub ↗</a>
+        </div>
+        <div class="pg-tree"></div>
+      </aside>
+      <section class="pg-ide-main">
+        <div class="pg-ide-header">
+          <div class="pg-breadcrumb">
+            <span class="pg-bc-dot"></span>
+            <code class="pg-bc-path">examples/fib/cpp_fib.cc</code>
+            <span class="pg-bc-badge"></span>
+          </div>
+          <div class="pg-ide-actions">
+            <button type="button" class="pg-reset-src" hidden>Reset</button>
+            <a class="pg-file-gh" href="${GITHUB_REPO}/blob/main/examples/fib/cpp_fib.cc" target="_blank" rel="noopener">View on GitHub ↗</a>
+          </div>
+        </div>
+        <div class="pg-editor"></div>
+        <div class="pg-ide-footer">
+          <span class="pg-editor-badge"></span>
+        </div>
+      </section>
     </div>
-    <div class="pg-editor-meta">
-      <span class="pg-editor-badge"></span>
-      <button type="button" class="pg-reset-src" hidden>Reset to default</button>
-    </div>
-    <div class="pg-editor"></div>
 
     <div class="pg-status-row">
       <div class="pg-status">Ready. Click <strong>Run c_fib(10)</strong> to run mutual-recursive Fibonacci across all 9 real WebAssembly toolchains (notice C++ directly calling <code>js_fib</code>!).</div>
@@ -990,16 +1092,16 @@ function mount(root) {
   const view = new EditorView({
     parent: $(".pg-editor"),
     state: EditorState.create({
-      doc: activeSources()[activeTab],
+      doc: activeSources()[activeFile.key],
       extensions: [
         basicSetup,
-        langSlot.of(LANG_BY_KEY[activeTab].cmLang()),
-        readOnlySlot.of(EditorState.readOnly.of(!LANG_BY_KEY[activeTab].editable)),
+        langSlot.of(LANG_BY_KEY[activeFile.key].cmLang()),
+        readOnlySlot.of(EditorState.readOnly.of(!LANG_BY_KEY[activeFile.key].editable)),
         themeSlot.of(isDark() ? oneDark : []),
-        makeCallsitePlugin(() => activeTab),
+        makeCallsitePlugin(() => (activeFile.kind === "lang" ? activeFile.key : null)),
         EditorView.updateListener.of((upd) => {
-          if (upd.docChanged && LANG_BY_KEY[activeTab].editable) {
-            activeSources()[activeTab] = upd.state.doc.toString();
+          if (upd.docChanged && activeFile.kind === "lang" && LANG_BY_KEY[activeFile.key].editable) {
+            activeSources()[activeFile.key] = upd.state.doc.toString();
             updateEditorMeta();
           }
         }),
@@ -1029,34 +1131,115 @@ function mount(root) {
 
   const isModified = (key) => activeSources()[key] !== activeDefaults()[key];
 
-  function updateEditorMeta() {
-    const meta = LANG_BY_KEY[activeTab];
-    const mod = isModified(activeTab);
-    let note = `${meta.badge}`;
-    if (meta.editable) {
-      note += mod ? " · Modified (will compile/run with real WASM toolchain)" : " · Editable";
-    } else {
-      note += " · Compiled hermetically by Bazel to WebAssembly";
-    }
-    note += " · Underlined calls = cross-language FFI call sites (click to jump)";
-    $(".pg-editor-badge").textContent = note;
-    $(".pg-reset-src").hidden = !mod;
+  function renderFileTree() {
+    const tpl = activeTemplate();
+    $(".pg-ws-folder").textContent = tpl.folder;
+    $(".pg-ws-gh").href = `${GITHUB_REPO}/tree/main/${tpl.folder}`;
+    const ghFolderLink = $(".pg-gh-folder");
+    ghFolderLink.href = `${GITHUB_REPO}/tree/main/${tpl.folder}`;
+    ghFolderLink.innerHTML = `GitHub: <code>${tpl.folder}/</code> ↗`;
 
-    for (const tab of $$(".pg-tab")) {
-      const k = tab.dataset.key;
-      tab.classList.toggle("is-active", k === activeTab);
-      tab.classList.toggle("is-modified", isModified(k));
+    const langItems = tpl.langFiles.map((f) => {
+      const l = LANG_BY_KEY[f.key];
+      const active = activeFile.kind === "lang" && activeFile.key === f.key;
+      const mod = isModified(f.key);
+      return `
+        <button type="button" class="pg-tree-item ${active ? "is-active" : ""} ${mod ? "is-modified" : ""}"
+                data-tree-kind="lang" data-tree-key="${f.key}" style="--lang-color:${l.color}"
+                title="${l.name} · ${l.badge}">
+          <span class="pg-tree-dot"></span>
+          <span class="pg-tree-name">${f.name}</span>
+          <span class="pg-tree-edge">${f.edge}</span>
+          <span class="pg-tree-tag ${l.editable ? "is-live" : ""}">${l.editable ? "edit" : "wasm"}</span>
+        </button>`;
+    }).join("");
+
+    const glueItems = tpl.glueFiles.map((g) => {
+      const active = activeFile.kind === "glue" && activeFile.repoPath === g.repoPath;
+      return `
+        <button type="button" class="pg-tree-item pg-tree-item--glue ${active ? "is-active" : ""}"
+                data-tree-kind="glue" data-tree-path="${g.repoPath}" style="--lang-color:${g.color}"
+                title="${g.desc} (native Bazel/FFI glue from GitHub)">
+          <span class="pg-tree-dot"></span>
+          <span class="pg-tree-name">${g.name}</span>
+          <span class="pg-tree-desc">${g.desc}</span>
+        </button>`;
+    }).join("");
+
+    $(".pg-tree").innerHTML = `
+      <div class="pg-tree-group">
+        <div class="pg-tree-dir">▾ languages/ <span class="pg-tree-count">9</span></div>
+        ${langItems}
+      </div>
+      <div class="pg-tree-group">
+        <div class="pg-tree-dir">▾ native-glue &amp; bazel/ <span class="pg-tree-count">${tpl.glueFiles.length}</span></div>
+        ${glueItems}
+      </div>
+    `;
+  }
+
+  function updateEditorMeta() {
+    const tpl = activeTemplate();
+    if (activeFile.kind === "lang") {
+      const key = activeFile.key;
+      const meta = LANG_BY_KEY[key];
+      const fileEntry = tpl.langFiles.find((f) => f.key === key) || tpl.langFiles[0];
+      const mod = isModified(key);
+      $(".pg-bc-dot").style.background = meta.color;
+      $(".pg-bc-path").textContent = fileEntry.repoPath;
+      $(".pg-bc-badge").textContent = meta.editable ? (mod ? "modified · live WASM" : "editable · live WASM") : "Bazel wasm32";
+      $(".pg-bc-badge").className = `pg-bc-badge ${meta.editable ? "is-live" : ""}`;
+      $(".pg-file-gh").href = `${GITHUB_REPO}/blob/main/${fileEntry.repoPath}`;
+      $(".pg-reset-src").hidden = !mod;
+      $(".pg-editor-badge").textContent =
+        `${meta.badge} · Underlined calls = cross-language FFI call sites (click any underlined call to jump to its file)`;
+    } else {
+      const g = tpl.glueFiles.find((x) => x.repoPath === activeFile.repoPath) || tpl.glueFiles[0];
+      $(".pg-bc-dot").style.background = g.color;
+      $(".pg-bc-path").textContent = g.repoPath;
+      $(".pg-bc-badge").textContent = "native repo glue (read-only)";
+      $(".pg-bc-badge").className = "pg-bc-badge";
+      $(".pg-file-gh").href = `${GITHUB_REPO}/blob/main/${g.repoPath}`;
+      $(".pg-reset-src").hidden = true;
+      $(".pg-editor-badge").textContent = `${g.desc} — real source file from github.com/uhvesta/rewrite-a-week`;
+    }
+
+    for (const item of $$(".pg-tree-item")) {
+      if (item.dataset.treeKind === "lang") {
+        const k = item.dataset.treeKey;
+        item.classList.toggle("is-active", activeFile.kind === "lang" && activeFile.key === k);
+        item.classList.toggle("is-modified", isModified(k));
+      } else {
+        item.classList.toggle("is-active", activeFile.kind === "glue" && activeFile.repoPath === item.dataset.treePath);
+      }
     }
   }
 
   function selectTab(key) {
-    activeTab = key;
+    activeFile = { kind: "lang", key };
     const meta = LANG_BY_KEY[key];
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: activeSources()[key] },
       effects: [
         langSlot.reconfigure(meta.cmLang()),
         readOnlySlot.reconfigure(EditorState.readOnly.of(!meta.editable)),
+      ],
+    });
+    updateEditorMeta();
+  }
+
+  async function selectGlueFile(repoPath) {
+    activeFile = { kind: "glue", repoPath };
+    const tpl = activeTemplate();
+    const g = tpl.glueFiles.find((x) => x.repoPath === repoPath) || tpl.glueFiles[0];
+    if (!Object.keys(repoFiles).length) repoFiles = await loadRepoFiles();
+    const content = repoFiles[repoPath] ||
+      `// Loading ${repoPath}...\n// View directly on GitHub: ${GITHUB_REPO}/blob/main/${repoPath}\n`;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+      effects: [
+        langSlot.reconfigure(g.cmLang()),
+        readOnlySlot.reconfigure(EditorState.readOnly.of(true)),
       ],
     });
     updateEditorMeta();
@@ -1069,8 +1252,19 @@ function mount(root) {
     $(".pg-toolbar--chain").hidden = appMode !== "chain";
     $(".pg-fib-ring-box").hidden = appMode !== "fib";
     $(".pg-custom-chain-box").hidden = appMode !== "chain";
-    selectTab(activeTab);
+    renderFileTree();
+    if (activeFile.kind === "glue") {
+      selectTab(appMode === "fib" ? "cpp" : "javascript");
+    } else {
+      selectTab(activeFile.key);
+    }
   }
+
+  // Preload bundled native glue files in background so clicking glue/ is instant.
+  loadRepoFiles().then((files) => {
+    repoFiles = files;
+    if (activeFile.kind === "glue") selectGlueFile(activeFile.repoPath);
+  });
 
   function renderChips() {
     const unique = new Set(chain).size;
@@ -1134,12 +1328,18 @@ function mount(root) {
       }
     }
 
-    // Highlight the active chip in the top chain/ring bar too!
+    // Highlight the active chip in the top chain/ring bar AND live executing files in the IDE sidebar!
     const chipSel = appMode === "fib" ? ".pg-fib-chip" : ".pg-custom-chips .pg-chip";
     for (const chip of $$(chipSel)) {
       const idx = Number(chip.dataset.idx);
       chip.classList.toggle("is-current", idx === ev.step);
       chip.classList.toggle("is-on-stack", activeFrames.some((f) => f.step === idx));
+    }
+    const stackKeys = new Set(activeFrames.map((f) => f.key));
+    for (const item of $$(".pg-tree-item[data-tree-kind='lang']")) {
+      const k = item.dataset.treeKey;
+      item.classList.toggle("is-exec-now", k === ev.key);
+      item.classList.toggle("is-exec-stack", stackKeys.has(k));
     }
 
     // Render truly nested call-stack boxes (outermost frame -> innermost active frame)
@@ -1482,13 +1682,20 @@ function mount(root) {
     }
   });
 
-  for (const tab of $$(".pg-tab")) {
-    tab.addEventListener("click", () => selectTab(tab.dataset.key));
-  }
+  $(".pg-tree").addEventListener("click", (e) => {
+    const item = e.target.closest(".pg-tree-item");
+    if (!item) return;
+    if (item.dataset.treeKind === "lang") {
+      selectTab(item.dataset.treeKey);
+    } else if (item.dataset.treeKind === "glue") {
+      selectGlueFile(item.dataset.treePath);
+    }
+  });
 
   $(".pg-reset-src").addEventListener("click", () => {
-    activeSources()[activeTab] = activeDefaults()[activeTab];
-    selectTab(activeTab);
+    if (activeFile.kind !== "lang") return;
+    activeSources()[activeFile.key] = activeDefaults()[activeFile.key];
+    selectTab(activeFile.key);
   });
 
   for (const vtab of $$(".pg-vtab")) {
@@ -1534,7 +1741,7 @@ function mount(root) {
     const key = btn.dataset.langKey || btn.dataset.jumpKey;
     if (key && key in LANG_BY_KEY) {
       selectTab(key);
-      $(".pg-tabs").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      $(".pg-ide").scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   });
 

@@ -102,6 +102,34 @@ files = [
 with open(os.path.join(out, "sizes.json"), "w") as f:
     json.dump({name: os.path.getsize(os.path.join(out, name)) for name in files}, f, indent=2)
     f.write("\n")
+
+repo_root = os.path.dirname(os.path.dirname(out))
+repo_files = [
+    "examples/fib/fib_abi.h",
+    "examples/fib/fib_trace.rs",
+    "examples/fib/js_napi.cc",
+    "examples/fib/go_bridge.c",
+    "examples/fib/py_bridge.c",
+    "examples/fib/java_bridge.c",
+    "examples/fib/BUILD.bazel",
+    "examples/fib/go/BUILD.bazel",
+    "chain/polyglot_abi.h",
+    "chain/dispatcher.rs",
+    "chain/js_napi.cc",
+    "chain/go_bridge.c",
+    "chain/python_bridge.c",
+    "chain/java_bridge.c",
+    "chain/BUILD.bazel",
+    "chain/go/BUILD.bazel",
+]
+bundled = {}
+for rel in repo_files:
+    full = os.path.join(repo_root, rel)
+    if os.path.exists(full):
+        with open(full, "r", encoding="utf-8") as src_f:
+            bundled[rel] = src_f.read()
+with open(os.path.join(out, "repo_files.json"), "w", encoding="utf-8") as f:
+    json.dump(bundled, f)
 EOF
 
 echo "build-playground: done!" >&2

@@ -3,20 +3,16 @@ hide:
   - toc
 ---
 
-# Playground
+# Polyglot IDE Playground
 
-Run all **9 languages** — C, C++, JavaScript, Rust, Zig, Swift, Go, Python, and Java — in **one unbroken live call stack right in your browser** using **100% real toolchains in WebAssembly** (nothing sent to a server, zero toy compilers or interpreters):
+Explore and edit a **9-language Bazel workspace** — C, C++, JavaScript, Rust, Zig, Swift, Go, Python, and Java — and run all 9 languages in **one unbroken live call stack right in your browser** using **100% real toolchains in WebAssembly** (nothing sent to a server, zero toy compilers or interpreters).
 
-- **Fibonacci Mode (default)** — every language defines its own `FibResult` type and **directly calls the next language's function by name** with no central hub: `c_fib` → `cpp_fib` → **`js_fib`** (C++ directly calling JS!) → `rust_fib` → `zig_fib` → `swift_fib` → `go_fib` → `py_fib` → `JavaFib.fib` ↺ `c_fib`. Computing `c_fib(10) = 55` executes 177 direct cross-language calls reaching depth 10 (wrapping Java back into C!).
-- **Custom Chain Lab** — assemble any custom ordering (up to 27+ hops) passing a tagged union (`Int | Pair | Ratio`) across all 9 languages.
+Browse the full native source & FFI glue directly on GitHub:
+- **Fibonacci Ring (all 9 languages + N-API / JNI / cgo / CPython / Bazel glue):** [`github.com/uhvesta/rewrite-a-week/tree/main/examples/fib`](https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib)
+- **Tagged-Union Chain (16-byte ADT + Rust dispatcher + 9×9 matrix):** [`github.com/uhvesta/rewrite-a-week/tree/main/chain`](https://github.com/uhvesta/rewrite-a-week/tree/main/chain)
+- **Freestanding WASM modules:** [`github.com/uhvesta/rewrite-a-week/tree/main/wasm`](https://github.com/uhvesta/rewrite-a-week/tree/main/wasm)
 
-Real browser toolchains:
-- **JavaScript** — live-editable native browser JS
-- **Python** — live-editable real CPython compiled to WebAssembly via **Pyodide** (`@dataclass` + `match`)
-- **Go** — live-editable real **Go 1.27** `cmd/compile.wasm` + `cmd/link.wasm`
-- **C** & **C++** — live-editable real **LLVM 22 `clang` / `clang++` + `wasm-ld`** via `@yowasp/clang`
-- **Java** — live-editable real **OpenJDK 27 `javac` + HotSpot Zero VM** via [`uhvesta/browser-jvm`](https://github.com/uhvesta/browser-jvm)
-- **Rust**, **Zig**, **Embedded Swift 6.4** — compiled hermetically by Bazel to `wasm32`
+Pick a **Template** below, click files in the sidebar (`languages/` to edit live or `native-glue & bazel/` to inspect the real JNI/N-API/cgo/Bazel bridges), or click any **underlined cross-language call site** (`js_fib(...)`, `rust_fib(...)`, etc.) to jump straight to the callee:
 
 <div id="pg-playground"><noscript>The playground needs JavaScript.</noscript></div>
 
