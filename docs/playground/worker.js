@@ -950,6 +950,108 @@ function prepareJsFib(jsSrc) {
   };
 }
 
+function toYowaspTree(flatFiles) {
+  const root = {};
+  for (const [rel, content] of Object.entries(flatFiles)) {
+    const parts = rel.split("/").filter(Boolean);
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!cur[parts[i]]) cur[parts[i]] = {};
+      cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = content;
+  }
+  return root;
+}
+
+const wsWasmBytesCache = new Map();
+let prebuiltFibBytes = null;
+
+async function ensurePrebuiltFibBytes(emit) {
+  if (prebuiltFibBytes) return prebuiltFibBytes;
+  emit({ type: "status", text: "Fetching Bazel-prebuilt wasm32 modules (C, C++, Rust, Zig, Swift)…", progress: -1 });
+  const [c, cpp, rust, zig, swift] = await Promise.all([
+    fetchBytes(new URL("c_fib.wasm", baseUrl)),
+    fetchBytes(new URL("cpp_fib.wasm", baseUrl)),
+    fetchBytes(new URL("rust_fib.wasm", baseUrl)),
+    fetchBytes(new URL("zig_fib.wasm", baseUrl)),
+    fetchBytes(new URL("swift_fib.wasm", baseUrl)),
+  ]);
+  prebuiltFibBytes = { c, cpp, rust, zig, swift };
+  return prebuiltFibBytes;
+}
+
+async function compileWorkspaceCcToBytes({ lang, srcPath, exportsList, copts, workspaceFiles, emit }) {
+  const isCpp = lang === "cpp";
+  const tool = isCpp ? "clang++" : "clang";
+  const opts = Array.isArray(copts) ? copts : ["-Os"];
+  const exps = Array.isArray(exportsList) && exportsList.length ? exportsList : [isCpp ? "cpp_fib" : "c_fib"];
+  const headerKeys = Object.keys(workspaceFiles).filter((p) => p.endsWith(".h") || p.endsWith(".hpp")).sort();
+  const cacheKey = JSON.stringify({
+    lang,
+    srcPath,
+    src: workspaceFiles[srcPath],
+    hdrs: headerKeys.map((k) => [k, workspaceFiles[k]]),
+    opts,
+    exps,
+  });
+  if (wsWasmBytesCache.has(cacheKey)) {
+    return { bytes: wsWasmBytesCache.get(cacheKey), cached: true, ms: 0 };
+  }
+
+  const clangPkg = await ensureYowaspClang(emit);
+  const t0 = performance.now();
+  const dec = new TextDecoder();
+  let stderrText = "";
+  const onStderr = (bytes) => { if (bytes) stderrText += dec.decode(bytes, { stream: true }); };
+  const onProgress = ({ doneLength, totalLength }) => {
+    if (totalLength) {
+      emit({
+        type: "status",
+        text: `Downloading real LLVM 22 Clang/LLD · ${(doneLength / 1e6).toFixed(1)} / ${(totalLength / 1e6).toFixed(1)} MB`,
+        progress: Math.min(doneLength / totalLength, 1),
+      });
+    }
+  };
+
+  const fsInput = { [srcPath]: workspaceFiles[srcPath] };
+  for (const hk of headerKeys) fsInput[hk] = workspaceFiles[hk];
+
+  const args = [
+    "-target", "wasm32-unknown-unknown",
+    "-I.",
+    "-fno-builtin",
+    ...(isCpp ? ["-fno-exceptions", "-fno-rtti"] : []),
+    ...opts,
+    "-c", srcPath,
+    "-o", "out.o",
+  ];
+  emit({ type: "bazel_log", line: `  -> ${tool} ${args.join(" ")}` });
+  emit({ type: "status", text: `Compiling ${srcPath} with real LLVM 22 ${tool}…`, progress: -1 });
+  let objOut;
+  try {
+    objOut = await clangPkg.commands[tool](args, toYowaspTree(fsInput), { stderr: onStderr, fetchProgress: onProgress });
+  } catch (err) {
+    stderrText += dec.decode();
+    throw new Error(`${tool} (${srcPath}) failed:\n${stderrText || err.message}`);
+  }
+
+  const ldArgs = ["--no-entry", "--allow-undefined", ...exps.map((e) => `--export=${e}`), "out.o", "-o", "out.wasm"];
+  emit({ type: "bazel_log", line: `  -> wasm-ld ${ldArgs.join(" ")}` });
+  emit({ type: "status", text: `Linking ${srcPath} with real LLVM 22 wasm-ld…`, progress: -1 });
+  let wasmOut;
+  try {
+    wasmOut = await clangPkg.commands["wasm-ld"](ldArgs, { "out.o": objOut["out.o"] }, { stderr: onStderr });
+  } catch (err) {
+    stderrText += dec.decode();
+    throw new Error(`wasm-ld (${srcPath}) failed:\n${stderrText || err.message}`);
+  }
+
+  const bytes = wasmOut["out.wasm"];
+  wsWasmBytesCache.set(cacheKey, bytes);
+  return { bytes, cached: false, ms: Math.round(performance.now() - t0) };
+}
+
 self.onmessage = async (e) => {
   const msg = e.data;
   if (msg.type === "attach_jvm") {
@@ -957,6 +1059,194 @@ self.onmessage = async (e) => {
     jvmSabCtrl = new Int32Array(msg.sab, 0, 4);
     jvmSabBytes = new Uint8Array(msg.sab, 16);
     self.postMessage({ type: "jvm_attached" });
+    return;
+  }
+
+  if (msg.type === "run_workspace") {
+    const { id, n, plan, files, dirty } = msg;
+    const emit = (m) => self.postMessage({ ...m, id });
+    try {
+      let buildMs = 0;
+      let executedActions = 0;
+      let cachedActions = 0;
+      const runtimeOverrides = {};
+
+      const baseBytes = await ensurePrebuiltFibBytes(emit);
+
+      // 1. C target (compiles with real LLVM 22 clang whenever src, headers, or copts changed!)
+      const cTarget = plan.c || { src: "src/c_fib.c", copts: ["-Os"], exports: ["c_fib"] };
+      let cBytes = baseBytes.c;
+      const cNeedsCompile = dirty.c || dirty.abi || cTarget.customCopts;
+      if (cNeedsCompile) {
+        emit({ type: "bazel_log", line: `[1/6] Compiling //:${cTarget.name || "c_fib"} (${cTarget.src}) with @llvm//clang` });
+        const r = await compileWorkspaceCcToBytes({
+          lang: "c", srcPath: cTarget.src, exportsList: cTarget.exports, copts: cTarget.copts, workspaceFiles: files, emit,
+        });
+        cBytes = r.bytes;
+        buildMs += r.ms;
+        if (r.cached) { cachedActions++; emit({ type: "bazel_log", line: `      [action cache hit]` }); }
+        else { executedActions++; }
+        runtimeOverrides[0] = `Live LLVM 22 clang (${cTarget.copts.join(" ")})`;
+      } else {
+        cachedActions++;
+        emit({ type: "bazel_log", line: `[1/6] //:${cTarget.name || "c_fib"} (${cTarget.src}) [prebuilt wasm32 cache hit]` });
+      }
+
+      // 2. C++ target (compiles with real LLVM 22 clang++ whenever src, headers, or copts changed!)
+      const cppTarget = plan.cpp || { src: "src/cpp_fib.cc", copts: ["-Os"], exports: ["cpp_fib"] };
+      let cppBytes = baseBytes.cpp;
+      const cppNeedsCompile = dirty.cpp || dirty.abi || cppTarget.customCopts;
+      if (cppNeedsCompile) {
+        emit({ type: "bazel_log", line: `[2/6] Compiling //:${cppTarget.name || "cpp_fib"} (${cppTarget.src}) with @llvm//clang++` });
+        const r = await compileWorkspaceCcToBytes({
+          lang: "cpp", srcPath: cppTarget.src, exportsList: cppTarget.exports, copts: cppTarget.copts, workspaceFiles: files, emit,
+        });
+        cppBytes = r.bytes;
+        buildMs += r.ms;
+        if (r.cached) { cachedActions++; emit({ type: "bazel_log", line: `      [action cache hit]` }); }
+        else { executedActions++; }
+        runtimeOverrides[1] = `Live LLVM 22 clang++ (${cppTarget.copts.join(" ")})`;
+      } else {
+        cachedActions++;
+        emit({ type: "bazel_log", line: `[2/6] //:${cppTarget.name || "cpp_fib"} (${cppTarget.src}) [prebuilt wasm32 cache hit]` });
+      }
+
+      // 3. Go target (compiles live with Go 1.27 cmd/compile.wasm + cmd/link.wasm if edited!)
+      const goTarget = plan.go || { src: "src/go_fib.go" };
+      if (dirty.go) {
+        emit({ type: "bazel_log", line: `[3/6] Compiling //:${goTarget.name || "go_fib"} (${goTarget.src}) with @rules_go//cmd/compile.wasm + cmd/link.wasm` });
+        const ms = await compileAndStartGoFib(files[goTarget.src], emit);
+        buildMs += ms;
+        if (ms > 0) executedActions++; else cachedActions++;
+        runtimeOverrides[5] = "Live Go 1.27 (cmd/compile.wasm + cmd/link.wasm)";
+      } else {
+        cachedActions++;
+        emit({ type: "bazel_log", line: `[3/6] //:${goTarget.name || "go_fib"} (${goTarget.src}) [prebuilt js/wasm cache hit]` });
+        await ensurePrebuiltGoFib(emit);
+      }
+
+      // 4. Python target (runs user's live glue/py_bridge.py + src/py_fib.py inside real Pyodide CPython!)
+      const pyTarget = plan.py || { src: "src/py_fib.py", bridge: "glue/py_bridge.py" };
+      emit({ type: "bazel_log", line: `[4/6] Loading //:${pyTarget.name || "py_fib"} (${pyTarget.bridge} + ${pyTarget.src}) into CPython WASM` });
+      const pyodide = await ensurePyodide(emit);
+      pyodide.runPython(`${files[pyTarget.bridge]}\n\n${files[pyTarget.src]}\n`);
+      const pyFib = pyodide.globals.get("_polyglot_py_fib");
+      if (typeof pyFib !== "function") throw new Error(`${pyTarget.bridge} must define _polyglot_py_fib(n)`);
+      executedActions++;
+
+      // 5. JavaScript target (runs user's live src/js_fib.mjs!)
+      const jsTarget = plan.js || { src: "src/js_fib.mjs" };
+      emit({ type: "bazel_log", line: `[5/6] Evaluating //:${jsTarget.name || "js_fib"} (${jsTarget.src}) + glue/wasm_imports.js` });
+      const jsFactory = new Function("rust_fib", "rt", `${files[jsTarget.src]}\nreturn js_fib;`);
+
+      // 6. Instantiate ALL 5 WASM modules using the user's LIVE glue/wasm_imports.js!
+      const glueFactory = new Function(`${files["glue/wasm_imports.js"]}\nreturn createWasmImports;`);
+      const createWasmImports = glueFactory();
+      if (typeof createWasmImports !== "function") {
+        throw new Error("glue/wasm_imports.js must define function createWasmImports(rt)");
+      }
+
+      const rt = {
+        packFib,
+        unpackFib,
+        enter: (langId, valN) => fibHostEnter(langId, valN),
+        exit: (langId, valN, resVal) => fibHostExit(langId, valN, resVal),
+        log: (text) => emit({ type: "bazel_log", line: `[glue] ${text}` }),
+        mods: {},
+        callC: (x) => rt.mods.c.exports.c_fib(x),
+        callCpp: (x) => rt.mods.cpp.exports.cpp_fib(x),
+        callJs: (x) => {
+          fibHostEnter(2, x);
+          const r = userJsFib(x);
+          fibHostExit(2, x, r.value);
+          return packFib(r.value, r.calls);
+        },
+        callRust: (x) => rt.mods.rust.exports.rust_fib(x),
+        callZig: (x) => rt.mods.zig.exports.zig_fib(x),
+        callSwift: (x) => rt.mods.swift.exports.swift_fib(x),
+        callGo: (x) => {
+          const r = globalThis.polyglotGoFib(x);
+          return packFib(r.value, r.calls);
+        },
+        callPy: (x) => {
+          const r = pyFib(Number(x));
+          return { value: Number(r.get(0)), calls: Number(r.get(1)) };
+        },
+        callJava: (x) => runJavaFibSync(Number(x)),
+      };
+
+      const userJsFib = jsFactory((x) => unpackFib(rt.callRust(x)), rt);
+      const customImports = createWasmImports(rt);
+      const [cInst, cppInst, rustInst, zigInst, swiftInst] = await Promise.all([
+        WebAssembly.instantiate(cBytes, customImports).then((r) => r.instance),
+        WebAssembly.instantiate(cppBytes, customImports).then((r) => r.instance),
+        WebAssembly.instantiate(baseBytes.rust, customImports).then((r) => r.instance),
+        WebAssembly.instantiate(baseBytes.zig, customImports).then((r) => r.instance),
+        WebAssembly.instantiate(baseBytes.swift, customImports).then((r) => r.instance),
+      ]);
+      rt.mods = { c: cInst, cpp: cppInst, rust: rustInst, zig: zigInst, swift: swiftInst };
+      executedActions++;
+
+      emit({ type: "bazel_log", line: `[6/6] Linked 5 wasm32 modules + Go 1.27 + CPython + OpenJDK 27 via glue/wasm_imports.js` });
+      emit({ type: "bazel_log", line: `INFO: Build completed successfully (${executedActions} executed, ${cachedActions} cached) in ${buildMs} ms.` });
+
+      const entryFn = plan.entry || "c_fib";
+      emit({ type: "status", text: `Running //:${plan.binaryName || "polyglot_fib"} -> ${entryFn}(${n})…`, progress: -1 });
+      emit({ type: "bazel_log", line: `INFO: Running //:${plan.binaryName || "polyglot_fib"} (${entryFn}(${n}))` });
+
+      activeFib = {
+        depth: 0,
+        maxDepth: 0,
+        counts: new Array(9).fill(0),
+        stack: [],
+        events: [],
+        lines: [],
+        cFib: (x) => rt.callC(x),
+        cppFib: (x) => rt.callCpp(x),
+        jsFib: (x) => unpackFib(rt.callJs(x)),
+        pyFib,
+        runtimeOverrides,
+      };
+
+      const entryMap = {
+        c_fib: (x) => unpackFib(rt.callC(x)),
+        cpp_fib: (x) => unpackFib(rt.callCpp(x)),
+        js_fib: (x) => unpackFib(rt.callJs(x)),
+        rust_fib: (x) => unpackFib(rt.callRust(x)),
+        zig_fib: (x) => unpackFib(rt.callZig(x)),
+        swift_fib: (x) => unpackFib(rt.callSwift(x)),
+        go_fib: (x) => unpackFib(rt.callGo(x)),
+        py_fib: (x) => rt.callPy(x),
+        java_fib: (x) => rt.callJava(x),
+      };
+      const invoke = entryMap[entryFn];
+      if (!invoke) throw new Error(`Unknown BUILD.bazel entry "${entryFn}". Valid entries: ${Object.keys(entryMap).join(", ")}`);
+
+      const t0 = performance.now();
+      const result = invoke(n);
+      const runMs = +(performance.now() - t0).toFixed(2);
+      const snapshot = activeFib;
+      activeFib = null;
+
+      emit({
+        type: "done_workspace",
+        n,
+        entry: entryFn,
+        value: result.value,
+        totalCalls: result.calls,
+        maxDepth: snapshot.maxDepth,
+        counts: snapshot.counts,
+        events: snapshot.events,
+        trace: snapshot.lines.join("\n"),
+        buildMs,
+        runMs,
+        executedActions,
+        cachedActions,
+      });
+    } catch (err) {
+      activeFib = null;
+      emit({ type: "error", message: String((err && err.message) || err) });
+    }
     return;
   }
 

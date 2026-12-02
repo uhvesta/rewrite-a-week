@@ -1,4 +1,5 @@
-// Remote Polyglot IDE — Full real repository workspace + live 9-language WebAssembly execution.
+// Remote Polyglot IDE — Minimal, 100%-LIVE Bazel + 9-Language WASM Interop Workspace.
+// Edit BUILD.bazel, abi/fib_abi.h, glue/*, or src/* and run `bazel run //:polyglot_fib` in-browser!
 import { EditorView, basicSetup } from "https://esm.sh/codemirror@6.0.2?deps=@codemirror/autocomplete@6.20.4,@codemirror/commands@6.11.2,@codemirror/language@6.13.1,@codemirror/lint@6.9.8,@codemirror/search@6.7.3,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 import { EditorState, Compartment, RangeSetBuilder } from "https://esm.sh/@codemirror/state@6.7.6?deps=@marijn/find-cluster-break@1.0.4";
 import { keymap, Decoration, ViewPlugin, WidgetType } from "https://esm.sh/@codemirror/view@6.44.2?deps=@codemirror/state@6.7.6,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
@@ -11,18 +12,19 @@ import { rust } from "https://esm.sh/@codemirror/lang-rust@6.0.2?deps=@codemirro
 import { java } from "https://esm.sh/@codemirror/lang-java@6.0.2?deps=@codemirror/autocomplete@6.20.4,@codemirror/language@6.13.1,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 import { oneDark } from "https://esm.sh/@codemirror/theme-one-dark@6.1.3?deps=@codemirror/language@6.13.1,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 
+import { evaluateBuildBazel } from "./bazel_browser.js";
+import { WORKSPACE_FILES, WORKSPACE_TEMPLATES } from "./workspace_files.js";
+
 const GITHUB_REPO = "https://github.com/uhvesta/rewrite-a-week";
 const PLAYGROUND_URL = (name) => new URL(`../playground/${name}`, import.meta.url).href;
 
-// Register root-scoped COOP/COEP Service Worker so SharedArrayBuffer works across
-// /ide/, ../playground/worker.js, and ../playground/jvm_worker.js (OpenJDK 27).
+// Root-scoped COOP/COEP Service Worker so SharedArrayBuffer works for OpenJDK 27!
 async function ensureCrossOriginIsolation() {
   const sbCoi = document.getElementById("sb-coi");
-  const updateBadge = () => {
-    if (!sbCoi) return;
-    sbCoi.textContent = self.crossOriginIsolated ? "SAB: isolated ✓" : "SAB: activating…";
+  const update = () => {
+    if (sbCoi) sbCoi.textContent = self.crossOriginIsolated ? "SAB: isolated ✓" : "SAB: activating…";
   };
-  updateBadge();
+  update();
   if (self.crossOriginIsolated) return true;
   if (!("serviceWorker" in navigator)) return false;
   try {
@@ -32,9 +34,7 @@ async function ensureCrossOriginIsolation() {
     if (reg.installing || reg.waiting) {
       const sw = reg.installing || reg.waiting;
       await new Promise((resolve) => {
-        sw.addEventListener("statechange", () => {
-          if (sw.state === "activated") resolve();
-        });
+        sw.addEventListener("statechange", () => { if (sw.state === "activated") resolve(); });
       });
     }
     if (!self.crossOriginIsolated && !sessionStorage.getItem("ide_sw_reloaded")) {
@@ -43,18 +43,16 @@ async function ensureCrossOriginIsolation() {
       return false;
     }
   } catch (err) {
-    console.warn("Root service worker registration skipped:", err);
+    console.warn("Service worker skipped:", err);
   }
-  updateBadge();
+  update();
   return self.crossOriginIsolated;
 }
 
-// Language metadata for syntax highlighting, dot colors, and badges.
 const EXT_META = {
   c:     { name: "C",          color: "#8b949e", cm: cpp },
-  h:     { name: "C Header",   color: "#607d8b", cm: cpp },
+  h:     { name: "C/C++ ABI",  color: "#607d8b", cm: cpp },
   cc:    { name: "C++",        color: "#f34b7d", cm: cpp },
-  cpp:   { name: "C++",        color: "#f34b7d", cm: cpp },
   rs:    { name: "Rust",       color: "#dea584", cm: rust },
   zig:   { name: "Zig",        color: "#ec915c", cm: cpp },
   swift: { name: "Swift",      color: "#f05138", cm: cpp },
@@ -64,73 +62,70 @@ const EXT_META = {
   mjs:   { name: "JavaScript", color: "#f1e05a", cm: javascript },
   java:  { name: "Java",       color: "#b07219", cm: java },
   bazel: { name: "Bazel",      color: "#43a047", cm: python },
-  bzl:   { name: "Starlark",   color: "#43a047", cm: python },
-  sh:    { name: "Shell",      color: "#89e051", cm: python },
-  json:  { name: "JSON",       color: "#a8b3cf", cm: javascript },
-  patch: { name: "Patch",      color: "#9e9e9e", cm: cpp },
 };
 
 function fileMeta(path) {
-  if (path.endsWith("BUILD.bazel") || path.endsWith("MODULE.bazel")) return EXT_META.bazel;
-  if (path.endsWith(".bazelrc")) return EXT_META.sh;
+  if (path.endsWith(".bazel")) return EXT_META.bazel;
   const ext = path.includes(".") ? path.split(".").pop().toLowerCase() : "";
   return EXT_META[ext] || { name: "Text", color: "#8b949e", cm: cpp };
 }
 
-// Files in the real repo that compile & run LIVE in the browser when you click ▶ Run!
-const LIVE_WASM_FILES = {
-  "wasm/c_fib.c":       { lang: "c",          label: "LIVE · LLVM 22 clang + wasm-ld" },
-  "wasm/cpp_fib.cc":    { lang: "cpp",        label: "LIVE · LLVM 22 clang++ + wasm-ld" },
-  "wasm/js_fib.mjs":    { lang: "javascript", label: "LIVE · Browser JS" },
-  "wasm/go/go_fib.go":  { lang: "go",         label: "LIVE · Go 1.27 compile+link WASM" },
-  "wasm/py_fib.py":     { lang: "python",     label: "LIVE · CPython WASM (Pyodide)" },
-  "wasm/JavaFib.java":  { lang: "java",       label: "LIVE · OpenJDK 27 javac + HotSpot Zero" },
+// Which workspace files directly drive live in-browser compilation & execution!
+const LIVE_FILE_INFO = {
+  "BUILD.bazel":             { label: "LIVE · In-browser Bazel Starlark engine", gh: "examples/fib/BUILD.bazel" },
+  "MODULE.bazel":            { label: "Bzlmod toolchain pins",                   gh: "MODULE.bazel" },
+  "abi/fib_abi.h":           { label: "LIVE · #include'd by LLVM 22 clang/clang++", gh: "examples/fib/fib_abi.h" },
+  "glue/wasm_imports.js":    { label: "LIVE · WebAssembly import table & FFI wiring", gh: "wasm/wasm_e2e_test.mjs" },
+  "glue/py_bridge.py":       { label: "LIVE · CPython WASM (Pyodide) FFI bridge", gh: "examples/fib/py_bridge.c" },
+  "glue/PolyglotDriver.java":{ label: "LIVE · OpenJDK 27 javac + HotSpot Zero bridge", gh: "examples/fib/java_bridge.c" },
+  "src/c_fib.c":             { label: "LIVE · LLVM 22 clang + wasm-ld",          gh: "wasm/c_fib.c" },
+  "src/cpp_fib.cc":          { label: "LIVE · LLVM 22 clang++ + wasm-ld",        gh: "wasm/cpp_fib.cc" },
+  "src/js_fib.mjs":          { label: "LIVE · Browser JS Engine",                gh: "wasm/js_fib.mjs" },
+  "src/rust_fib.rs":         { label: "Bazel wasm32 · rustc 1.100",              gh: "wasm/rust_fib.rs", prebuilt: true },
+  "src/zig_fib.zig":         { label: "Bazel wasm32 · zig 0.17",                 gh: "wasm/zig_fib.zig", prebuilt: true },
+  "src/swift_fib.swift":     { label: "Bazel wasm32 · Embedded Swift 6.4.2",     gh: "wasm/swift_fib.swift", prebuilt: true },
+  "src/go_fib.go":           { label: "LIVE · Go 1.27 cmd/compile.wasm + link.wasm", gh: "wasm/go/go_fib.go" },
+  "src/py_fib.py":           { label: "LIVE · CPython WASM (Pyodide)",           gh: "wasm/py_fib.py" },
+  "src/JavaFib.java":        { label: "LIVE · OpenJDK 27 javac + HotSpot Zero",  gh: "wasm/JavaFib.java" },
 };
 
 const FIB_RING_META = [
-  { fibId: 0, key: "c",          name: "C",          fn: "c_fib",       calls: "cpp_fib",     color: "#8b949e", native: "examples/fib/c_fib.c",        wasm: "wasm/c_fib.c",       glue: "examples/fib/fib_abi.h" },
-  { fibId: 1, key: "cpp",        name: "C++",        fn: "cpp_fib",     calls: "js_fib",      color: "#f34b7d", native: "examples/fib/cpp_fib.cc",     wasm: "wasm/cpp_fib.cc",    glue: "examples/fib/js_napi.cc" },
-  { fibId: 2, key: "javascript", name: "JavaScript", fn: "js_fib",      calls: "rust_fib",    color: "#f1e05a", native: "examples/fib/run_fib.mjs",    wasm: "wasm/js_fib.mjs",    glue: "examples/fib/js_napi.cc" },
-  { fibId: 3, key: "rust",       name: "Rust",       fn: "rust_fib",    calls: "zig_fib",     color: "#dea584", native: "examples/fib/rust_fib.rs",    wasm: "wasm/rust_fib.rs",   glue: "examples/fib/fib_trace.rs" },
-  { fibId: 4, key: "zig",        name: "Zig",        fn: "zig_fib",     calls: "swift_fib",   color: "#ec915c", native: "examples/fib/zig_fib.zig",    wasm: "wasm/zig_fib.zig",   glue: "examples/fib/BUILD.bazel" },
-  { fibId: 5, key: "swift",      name: "Swift",      fn: "swift_fib",   calls: "go_fib",      color: "#f05138", native: "examples/fib/swift_fib.swift",wasm: "wasm/swift_fib.swift",glue: "examples/fib/go_bridge.c" },
-  { fibId: 6, key: "go",         name: "Go",         fn: "go_fib",      calls: "py_fib",      color: "#00add8", native: "examples/fib/go/go_fib.go",   wasm: "wasm/go/go_fib.go",  glue: "examples/fib/go_bridge.c" },
-  { fibId: 7, key: "python",     name: "Python",     fn: "py_fib",      calls: "java_fib",    color: "#3572a5", native: "examples/fib/py_fib.py",      wasm: "wasm/py_fib.py",     glue: "examples/fib/py_bridge.c" },
-  { fibId: 8, key: "java",       name: "Java",       fn: "JavaFib.fib", calls: "c_fib (wrap)",color: "#b07219", native: "examples/fib/JavaFib.java",   wasm: "wasm/JavaFib.java",  glue: "examples/fib/java_bridge.c" },
+  { fibId: 0, key: "c",          name: "C",          fn: "c_fib",       calls: "cpp_fib",     color: "#8b949e", file: "src/c_fib.c",       glue: "abi/fib_abi.h" },
+  { fibId: 1, key: "cpp",        name: "C++",        fn: "cpp_fib",     calls: "js_fib",      color: "#f34b7d", file: "src/cpp_fib.cc",    glue: "glue/wasm_imports.js" },
+  { fibId: 2, key: "javascript", name: "JavaScript", fn: "js_fib",      calls: "rust_fib",    color: "#f1e05a", file: "src/js_fib.mjs",    glue: "glue/wasm_imports.js" },
+  { fibId: 3, key: "rust",       name: "Rust",       fn: "rust_fib",    calls: "zig_fib",     color: "#dea584", file: "src/rust_fib.rs",   glue: "glue/wasm_imports.js" },
+  { fibId: 4, key: "zig",        name: "Zig",        fn: "zig_fib",     calls: "swift_fib",   color: "#ec915c", file: "src/zig_fib.zig",   glue: "glue/wasm_imports.js" },
+  { fibId: 5, key: "swift",      name: "Swift",      fn: "swift_fib",   calls: "go_fib",      color: "#f05138", file: "src/swift_fib.swift",glue: "glue/wasm_imports.js" },
+  { fibId: 6, key: "go",         name: "Go",         fn: "go_fib",      calls: "py_fib",      color: "#00add8", file: "src/go_fib.go",     glue: "glue/py_bridge.py" },
+  { fibId: 7, key: "python",     name: "Python",     fn: "py_fib",      calls: "java_fib",    color: "#3572a5", file: "src/py_fib.py",     glue: "glue/py_bridge.py" },
+  { fibId: 8, key: "java",       name: "Java",       fn: "JavaFib.fib", calls: "c_fib (wrap)",color: "#b07219", file: "src/JavaFib.java",  glue: "glue/PolyglotDriver.java" },
 ];
 
 const RING_BY_KEY = Object.fromEntries(FIB_RING_META.map((r) => [r.key, r]));
 
-// Cross-language Go-To-Definition call site matcher (resolves to REAL repo file paths!)
-function resolveCallsiteRules(currentPath) {
-  const isWasm = currentPath.startsWith("wasm/");
-  const isChain = currentPath.startsWith("chain/");
-  if (isChain) {
-    return [
-      { re: /\bpolyglot_next\s*\([^)\n]*\)/g,  target: "chain/dispatcher.rs",   label: "↗ dispatcher.rs", color: "#dea584" },
-      { re: /\baddon\.ctxNext\s*\([^)\n]*\)/g, target: "chain/js_napi.cc",      label: "↗ js_napi.cc",    color: "#f1e05a" },
-      { re: /\bnativeNext\s*\([^)\n]*\)/g,     target: "chain/java_bridge.c",   label: "↗ java_bridge.c", color: "#b07219" },
-      { re: /\bnapi_call_function\s*\(/g,      target: "chain/run_chain.mjs",   label: "↗ run_chain.mjs", color: "#f1e05a" },
-      { re: /\bgo_hop_bridge\b/g,              target: "chain/go_bridge.c",     label: "↗ go_bridge.c",   color: "#00add8" },
-      { re: /\bpython_hop_bridge\b/g,          target: "chain/python_bridge.c", label: "↗ python_bridge.c", color: "#3572a5" },
-      { re: /\bjava_hop_bridge\b/g,            target: "chain/java_bridge.c",   label: "↗ java_bridge.c", color: "#b07219" },
-    ];
-  }
-  const dir = isWasm ? "wasm" : "examples/fib";
-  return [
-    { re: /\bcpp_fib\s*\([^)\n]*\)/g,                         target: `${dir}/cpp_fib.cc`,                       label: `↗ cpp_fib.cc`,  color: "#f34b7d" },
-    { re: /\bjs_fib\s*\([^)\n]*\)/g,                          target: isWasm ? "wasm/js_fib.mjs" : "examples/fib/js_napi.cc", label: isWasm ? "↗ js_fib.mjs" : "↗ js_napi.cc (→ JS)", color: "#f1e05a" },
-    { re: /\b(?:addon\.rustFib|rust_fib)\s*\([^)\n]*\)/g,     target: `${dir}/rust_fib.rs`,                      label: `↗ rust_fib.rs`, color: "#dea584" },
-    { re: /\bzig_fib\s*\([^)\n]*\)/g,                         target: `${dir}/zig_fib.zig`,                      label: `↗ zig_fib.zig`, color: "#ec915c" },
-    { re: /\bswift_fib\s*\([^)\n]*\)/g,                       target: `${dir}/swift_fib.swift`,                  label: `↗ swift_fib.swift`, color: "#f05138" },
-    { re: /\bgo_fib\s*\([^)\n]*\)/g,                          target: isWasm ? "wasm/go/go_fib.go" : "examples/fib/go/go_fib.go", label: "↗ go_fib.go", color: "#00add8" },
-    { re: /js\.Global\(\)\.Call\("wasmPyFib"[^)\n]*\)/g,      target: "wasm/py_fib.py",                          label: "↗ py_fib.py",   color: "#3572a5" },
-    { re: /\b(?:C\.call_py_fib|py_fib)\s*\([^)\n]*\)/g,       target: `${dir}/py_fib.py`,                        label: "↗ py_fib.py",   color: "#3572a5" },
-    { re: /\bjava_fib\s*\([^)\n]*\)/g,                        target: `${dir}/JavaFib.java`,                     label: "↗ JavaFib.java",color: "#b07219" },
-    { re: /\b(?:PolyglotDriver\.callCFib|nativeCFib|cFib|c_fib)\s*\([^)\n]*\)/g, target: `${dir}/c_fib.c`,       label: "↗ c_fib.c",     color: "#8b949e" },
-    { re: /\bnapi_call_function\s*\(/g,                       target: "examples/fib/run_fib.mjs",                label: "↗ run_fib.mjs", color: "#f1e05a" },
-  ];
-}
+// Cross-language Go-To-Definition call sites across src/, abi/, glue/, and BUILD.bazel!
+const CALLSITE_RULES = [
+  { re: /#include\s+"abi\/fib_abi\.h"/g,                 target: "abi/fib_abi.h",           label: "↗ abi/fib_abi.h",    color: "#607d8b" },
+  { re: /\bcpp_fib\s*\([^)\n]*\)/g,                      target: "src/cpp_fib.cc",          label: "↗ src/cpp_fib.cc",   color: "#f34b7d" },
+  { re: /\bjs_fib\s*\([^)\n]*\)/g,                       target: "src/js_fib.mjs",          label: "↗ src/js_fib.mjs",   color: "#f1e05a" },
+  { re: /\brust_fib\s*\([^)\n]*\)/g,                     target: "src/rust_fib.rs",         label: "↗ src/rust_fib.rs",  color: "#dea584" },
+  { re: /\bzig_fib\s*\([^)\n]*\)/g,                      target: "src/zig_fib.zig",         label: "↗ src/zig_fib.zig",  color: "#ec915c" },
+  { re: /\bswift_fib\s*\([^)\n]*\)/g,                    target: "src/swift_fib.swift",     label: "↗ src/swift_fib.swift", color: "#f05138" },
+  { re: /\bgo_fib\s*\([^)\n]*\)/g,                       target: "src/go_fib.go",           label: "↗ src/go_fib.go",    color: "#00add8" },
+  { re: /js\.Global\(\)\.Call\("wasmPyFib"[^)\n]*\)/g,   target: "glue/py_bridge.py",       label: "↗ glue/py_bridge.py",color: "#3572a5" },
+  { re: /\bpy_fib\s*\([^)\n]*\)/g,                       target: "src/py_fib.py",           label: "↗ src/py_fib.py",    color: "#3572a5" },
+  { re: /\bjava_fib\s*\([^)\n]*\)/g,                     target: "src/JavaFib.java",        label: "↗ src/JavaFib.java", color: "#b07219" },
+  { re: /js\.wasmJavaFib\s*\([^)\n]*\)/g,                target: "glue/PolyglotDriver.java",label: "↗ PolyglotDriver.java", color: "#b07219" },
+  { re: /PolyglotDriver\.callCFib\s*\([^)\n]*\)/g,       target: "glue/PolyglotDriver.java",label: "↗ PolyglotDriver.java", color: "#8b949e" },
+  { re: /JavaFib\.fib\s*\([^)\n]*\)/g,                   target: "src/JavaFib.java",        label: "↗ src/JavaFib.java", color: "#b07219" },
+  { re: /rt\.callCpp\s*\([^)\n]*\)/g,                    target: "src/cpp_fib.cc",          label: "↗ src/cpp_fib.cc",   color: "#f34b7d" },
+  { re: /rt\.callJs\s*\([^)\n]*\)/g,                     target: "src/js_fib.mjs",          label: "↗ src/js_fib.mjs",   color: "#f1e05a" },
+  { re: /rt\.callRust\s*\([^)\n]*\)/g,                   target: "src/rust_fib.rs",         label: "↗ src/rust_fib.rs",  color: "#dea584" },
+  { re: /rt\.callZig\s*\([^)\n]*\)/g,                    target: "src/zig_fib.zig",         label: "↗ src/zig_fib.zig",  color: "#ec915c" },
+  { re: /rt\.callSwift\s*\([^)\n]*\)/g,                  target: "src/swift_fib.swift",     label: "↗ src/swift_fib.swift", color: "#f05138" },
+  { re: /rt\.callGo\s*\([^)\n]*\)/g,                     target: "src/go_fib.go",           label: "↗ src/go_fib.go",    color: "#00add8" },
+  { re: /"(src\/[^"]+|abi\/[^"]+|glue\/[^"]+)"/g,        target: null,                      label: "↗ open",             color: "#43a047" },
+];
 
 class CallsitePillWidget extends WidgetType {
   constructor(label, color, targetPath) {
@@ -148,18 +143,15 @@ class CallsitePillWidget extends WidgetType {
     el.textContent = this.label;
     el.style.setProperty("--call-color", this.color);
     el.dataset.jumpPath = this.targetPath;
-    el.title = `Cross-language FFI call → open ${this.targetPath}`;
+    el.title = `Click to open ${this.targetPath}`;
     return el;
   }
-  ignoreEvent() {
-    return false;
-  }
+  ignoreEvent() { return false; }
 }
 
-function buildCallsiteDecorations(view, getCurrentPath) {
+function buildCallsiteDecorations(view, getCurrentPath, hasFile) {
   const curPath = getCurrentPath();
   if (!curPath) return Decoration.none;
-  const rules = resolveCallsiteRules(curPath);
   const hits = [];
   for (const { from, to } of view.visibleRanges) {
     const startLine = view.state.doc.lineAt(from).number;
@@ -169,22 +161,25 @@ function buildCallsiteDecorations(view, getCurrentPath) {
       const text = line.text;
       const trimmed = text.trimStart();
       if (
-        trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("/*") ||
-        trimmed.startsWith("*") || trimmed.startsWith("extern ") || trimmed.startsWith("func ") ||
-        trimmed.startsWith("fn ") || trimmed.startsWith("pub ") || trimmed.startsWith("export ") ||
-        trimmed.startsWith("function ") || trimmed.startsWith("def ") || trimmed.startsWith("@_")
+        trimmed.startsWith("//") || trimmed.startsWith("# ") || trimmed === "#" ||
+        trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("extern ") ||
+        trimmed.startsWith("func ") || trimmed.startsWith("fn ") || trimmed.startsWith("pub ") ||
+        trimmed.startsWith("export ") || trimmed.startsWith("function ") || trimmed.startsWith("def ") ||
+        trimmed.startsWith("@_")
       ) continue;
 
-      for (const rule of rules) {
-        if (rule.target === curPath) continue;
+      for (const rule of CALLSITE_RULES) {
         rule.re.lastIndex = 0;
         let m;
         while ((m = rule.re.exec(text)) !== null) {
+          const target = rule.target || m[1];
+          if (!target || target === curPath || !hasFile(target)) continue;
           const before = text.slice(0, m.index);
           if (/\b(?:uint64_t|int64_t|int32_t|void|FibResult|public\s+static)\s+$/.test(before)) continue;
           const commentIdx = text.indexOf("//");
           if (commentIdx !== -1 && m.index >= commentIdx) continue;
-          hits.push({ from: line.from + m.index, to: line.from + m.index + m[0].length, rule });
+          const label = rule.target ? rule.label : `↗ ${target.split("/").pop()}`;
+          hits.push({ from: line.from + m.index, to: line.from + m.index + m[0].length, target, label, color: rule.color });
         }
       }
     }
@@ -198,26 +193,26 @@ function buildCallsiteDecorations(view, getCurrentPath) {
     builder.add(h.from, h.to, Decoration.mark({
       attributes: {
         class: "ide-callsite",
-        style: `--call-color:${h.rule.color}`,
-        "data-jump-path": h.rule.target,
-        title: `Cross-language FFI call → click to open ${h.rule.target}`,
+        style: `--call-color:${h.color}`,
+        "data-jump-path": h.target,
+        title: `Cross-language link → click to open ${h.target}`,
       },
     }));
     builder.add(h.to, h.to, Decoration.widget({
-      widget: new CallsitePillWidget(h.rule.label, h.rule.color, h.rule.target),
+      widget: new CallsitePillWidget(h.label, h.color, h.target),
       side: 1,
     }));
   }
   return builder.finish();
 }
 
-function makeCallsitePlugin(getCurrentPath) {
+function makeCallsitePlugin(getCurrentPath, hasFile) {
   return ViewPlugin.fromClass(
     class {
-      constructor(view) { this.decorations = buildCallsiteDecorations(view, getCurrentPath); }
+      constructor(view) { this.decorations = buildCallsiteDecorations(view, getCurrentPath, hasFile); }
       update(upd) {
         if (upd.docChanged || upd.viewportChanged) {
-          this.decorations = buildCallsiteDecorations(upd.view, getCurrentPath);
+          this.decorations = buildCallsiteDecorations(upd.view, getCurrentPath, hasFile);
         }
       }
     },
@@ -225,7 +220,7 @@ function makeCallsitePlugin(getCurrentPath) {
   );
 }
 
-// --- Real Browser WASM Runner (reuses ../playground/worker.js + ../playground/jvm_worker.js)
+// --- Real Browser WASM Runner (uses ../playground/worker.js + ../playground/jvm_worker.js)
 const DEFAULT_JAVA_HOP = `public final class PolyglotHop {
     public sealed interface PolyglotVal permits IntVal, PairVal, RatioVal {}
     public record IntVal(long value) implements PolyglotVal {}
@@ -234,7 +229,7 @@ const DEFAULT_JAVA_HOP = `public final class PolyglotHop {
     public static PolyglotVal transform(PolyglotVal v) { return v; }
 }`;
 
-const IdeRunner = {
+const BazelRunner = {
   worker: null,
   jvmWorker: null,
   nextId: 1,
@@ -254,11 +249,9 @@ const IdeRunner = {
     }
   },
 
-  async ensureJvmAttached(javaFibSource, id, onMessage) {
+  async ensureJvmAttached({ javaFibSource, driverSource, javacopts }, id, onMessage) {
     if (!self.crossOriginIsolated) {
-      throw new Error(
-        "OpenJDK 27 WebAssembly needs SharedArrayBuffer (Cross-Origin Isolation). Reload once to activate the service worker."
-      );
+      throw new Error("OpenJDK 27 WebAssembly needs SharedArrayBuffer (reload page once to activate service worker).");
     }
     if (!this.jvmWorker) {
       this.jvmWorker = new Worker(PLAYGROUND_URL("jvm_worker.js"));
@@ -291,22 +284,34 @@ const IdeRunner = {
         else if (m.type === "prepare_error") { this.jvmWorker.removeEventListener("message", onMsg); reject(new Error(m.message)); }
       };
       this.jvmWorker.addEventListener("message", onMsg);
-      this.jvmWorker.postMessage({ type: "prepare", id, javaSource: DEFAULT_JAVA_HOP, javaFibSource });
+      this.jvmWorker.postMessage({
+        type: "prepare",
+        id,
+        javaSource: DEFAULT_JAVA_HOP,
+        javaFibSource,
+        driverSource,
+        javacopts,
+      });
     });
   },
 
-  startFib(payload, onMessage) {
+  startWorkspace({ n, plan, files, dirty, needsJvm }, onMessage) {
     const id = this.nextId++;
     (async () => {
       try {
         await this.ensureWorkers();
         let jvmBuildMs = 0;
-        if (payload.n >= 9) {
-          const prep = await this.ensureJvmAttached(payload.sources.java, id, onMessage);
+        if (needsJvm && plan.java) {
+          onMessage({ type: "bazel_log", line: `[jvm] Building //:${plan.java.name} (${plan.java.src} + ${plan.java.driver}) with @openjdk27//javac` });
+          const prep = await this.ensureJvmAttached({
+            javaFibSource: files[plan.java.src],
+            driverSource: files[plan.java.driver],
+            javacopts: plan.java.javacopts,
+          }, id, onMessage);
           jvmBuildMs = prep.buildMs || 0;
         }
         this.handlers.set(id, (msg) => {
-          if (msg.type === "done_fib") {
+          if (msg.type === "done_workspace") {
             msg.buildMs = (msg.buildMs || 0) + jvmBuildMs;
             this.handlers.delete(id);
           } else if (msg.type === "error") {
@@ -314,7 +319,7 @@ const IdeRunner = {
           }
           onMessage(msg);
         });
-        this.worker.postMessage({ type: "run_fib", id, ...payload });
+        this.worker.postMessage({ type: "run_workspace", id, n, plan, files, dirty });
       } catch (err) {
         onMessage({ type: "error", message: String((err && err.message) || err) });
       }
@@ -331,7 +336,6 @@ const IdeRunner = {
   },
 };
 
-// --- Nested Directory Tree Builder
 function buildDirTree(paths) {
   const root = { name: "", path: "", dirs: new Map(), files: [] };
   for (const p of paths) {
@@ -356,31 +360,21 @@ function countTreeFiles(node) {
   return n;
 }
 
-// --- Boot Remote IDE
-async function boot() {
+// --- Boot Remote Polyglot Bazel IDE
+function boot() {
   ensureCrossOriginIsolation();
 
   const $ = (id) => document.getElementById(id);
   const $$ = (sel) => [...document.querySelectorAll(sel)];
 
-  // Fetch the ENTIRE real repo workspace bundled at build time.
-  const resp = await fetch(new URL("workspace.json", import.meta.url));
-  if (!resp.ok) throw new Error(`Failed to load workspace.json (${resp.status})`);
-  const originalFiles = await resp.json();
-  const files = { ...originalFiles };
+  const files = { ...WORKSPACE_FILES };
   const allPaths = Object.keys(files).sort();
+  $("sb-files").textContent = `${allPaths.length} workspace files`;
 
-  $("sb-files").textContent = `${allPaths.length} real files`;
-
-  const expandedDirs = new Set(["examples", "examples/fib", "examples/fib/go", "wasm", "wasm/go"]);
-  let openTabs = [
-    "examples/fib/cpp_fib.cc",
-    "examples/fib/js_napi.cc",
-    "examples/fib/run_fib.mjs",
-    "examples/fib/JavaFib.java",
-    "wasm/cpp_fib.cc",
-  ].filter((p) => p in files);
-  let activePath = openTabs[0] || allPaths[0];
+  const expandedDirs = new Set(["abi", "glue", "src"]);
+  let currentTpl = "ring";
+  let openTabs = [...WORKSPACE_TEMPLATES.ring.openTabs];
+  let activePath = WORKSPACE_TEMPLATES.ring.active;
   let treeFilter = "";
   let runningId = null;
   let lastEvents = [];
@@ -388,12 +382,11 @@ async function boot() {
   let playTimer = null;
   let lastCounts = new Array(9).fill(0);
 
-  const isDirty = (p) => files[p] !== originalFiles[p];
+  const isDirty = (p) => files[p] !== WORKSPACE_FILES[p];
+  const isDark = () => document.documentElement.getAttribute("data-theme") !== "light";
 
-  // CodeMirror 6 Setup
   const themeSlot = new Compartment();
   const langSlot = new Compartment();
-  const isDark = () => document.documentElement.getAttribute("data-theme") !== "light";
 
   const editorView = new EditorView({
     parent: $("ide-editor"),
@@ -403,10 +396,11 @@ async function boot() {
         basicSetup,
         langSlot.of(fileMeta(activePath).cm()),
         themeSlot.of(isDark() ? oneDark : []),
-        makeCallsitePlugin(() => activePath),
+        makeCallsitePlugin(() => activePath, (p) => p in files),
         EditorView.updateListener.of((upd) => {
           if (upd.docChanged && activePath) {
             files[activePath] = upd.state.doc.toString();
+            if (activePath === "BUILD.bazel") syncRunBarFromBazel();
             updateBreadcrumb();
             renderTabs();
             updateDirtyTreeMarks();
@@ -426,7 +420,6 @@ async function boot() {
     }),
   });
 
-  // Cross-language Go-To-Definition click handler inside CodeMirror!
   $("ide-editor").addEventListener("click", (e) => {
     const el = e.target.closest("[data-jump-path]");
     if (!el) return;
@@ -437,12 +430,13 @@ async function boot() {
     }
   });
 
-  function expandAncestors(p) {
-    const parts = p.split("/");
-    let acc = "";
-    for (let i = 0; i < parts.length - 1; i++) {
-      acc = acc ? `${acc}/${parts[i]}` : parts[i];
-      expandedDirs.add(acc);
+  function syncRunBarFromBazel() {
+    try {
+      const { plan } = evaluateBuildBazel(files["BUILD.bazel"], files);
+      $("run-entry-label").textContent = `${plan.entry}(`;
+      $("sb-target").textContent = `//:${plan.binaryName}`;
+    } catch {
+      // Syntax error while typing — will be reported clearly when running bazel
     }
   }
 
@@ -450,7 +444,12 @@ async function boot() {
     if (!(path in files)) return;
     activePath = path;
     if (!openTabs.includes(path)) openTabs.push(path);
-    expandAncestors(path);
+    const parts = path.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      expandedDirs.add(acc);
+    }
     const meta = fileMeta(path);
     editorView.dispatch({
       changes: { from: 0, to: editorView.state.doc.length, insert: files[path] },
@@ -476,35 +475,38 @@ async function boot() {
 
   function updateBreadcrumb() {
     const meta = fileMeta(activePath);
-    const live = LIVE_WASM_FILES[activePath];
+    const info = LIVE_FILE_INFO[activePath];
     const dirty = isDirty(activePath);
     $("bc-dot").style.background = meta.color;
     $("bc-path").textContent = activePath.split("/").join(" › ");
     const badge = $("bc-badge");
-    if (live) {
-      badge.textContent = dirty ? `${live.label} · modified` : live.label;
+    if (info && !info.prebuilt) {
+      badge.textContent = dirty ? `${info.label} · modified` : info.label;
       badge.className = "ide-bc-badge is-live";
+    } else if (info) {
+      badge.textContent = info.label;
+      badge.className = "ide-bc-badge";
     } else {
-      badge.textContent = dirty ? `${meta.name} · scratch edit` : `${meta.name} · real Bazel repo source`;
+      badge.textContent = meta.name;
       badge.className = "ide-bc-badge";
     }
     $("btn-revert").hidden = !dirty;
-    $("btn-file-gh").href = `${GITHUB_REPO}/blob/main/${activePath}`;
+    $("btn-file-gh").href = info && info.gh ? `${GITHUB_REPO}/blob/main/${info.gh}` : GITHUB_REPO;
     $("sb-lang").textContent = meta.name;
   }
 
   function renderTabs() {
     $("ide-tabbar").innerHTML = openTabs.map((p) => {
       const meta = fileMeta(p);
+      const info = LIVE_FILE_INFO[p];
       const name = p.split("/").pop();
       const active = p === activePath;
       const dirty = isDirty(p);
-      const live = LIVE_WASM_FILES[p];
       return `
         <div class="ide-tab ${active ? "is-active" : ""}" data-tab-path="${p}" style="--lang-color:${meta.color}" title="${p}">
           <span class="ide-file-dot" style="background:${meta.color}"></span>
           <span>${name}${dirty ? " ●" : ""}</span>
-          ${live ? `<span class="ide-pill-live">LIVE</span>` : ""}
+          ${info && !info.prebuilt ? `<span class="ide-pill-live">LIVE</span>` : ""}
           <button type="button" class="ide-tab-close" data-close-path="${p}" aria-label="Close ${name}">×</button>
         </div>`;
     }).join("");
@@ -520,17 +522,24 @@ async function boot() {
     const q = treeFilter.trim().toLowerCase();
     const filtered = q ? allPaths.filter((p) => p.toLowerCase().includes(q)) : allPaths;
     const rootNode = buildDirTree(filtered);
+    const dirOrder = { abi: 0, glue: 1, src: 2 };
+    const srcOrder = ["src/c_fib.c", "src/cpp_fib.cc", "src/js_fib.mjs", "src/rust_fib.rs", "src/zig_fib.zig", "src/swift_fib.swift", "src/go_fib.go", "src/py_fib.py", "src/JavaFib.java"];
 
     const out = [];
     const walk = (node, depth) => {
-      const dirs = [...node.dirs.values()].sort((a, b) => {
-        // Put examples, wasm, chain, bazel in the clearest learning order at top level
-        if (depth === 0) {
-          const order = { examples: 0, wasm: 1, chain: 2, bazel: 3 };
-          return (order[a.name] ?? 9) - (order[b.name] ?? 9) || a.name.localeCompare(b.name);
-        }
+      const topFiles = [...node.files].sort((a, b) => {
+        if (depth === 0) return a.name === "BUILD.bazel" ? -1 : b.name === "BUILD.bazel" ? 1 : a.name.localeCompare(b.name);
+        const ia = srcOrder.indexOf(a.path), ib = srcOrder.indexOf(b.path);
+        if (ia !== -1 && ib !== -1) return ia - ib;
         return a.name.localeCompare(b.name);
       });
+
+      // Put BUILD.bazel & MODULE.bazel at the very top of root!
+      if (depth === 0) {
+        for (const f of topFiles) renderFileRow(f, depth);
+      }
+
+      const dirs = [...node.dirs.values()].sort((a, b) => (dirOrder[a.name] ?? 9) - (dirOrder[b.name] ?? 9) || a.name.localeCompare(b.name));
       for (const d of dirs) {
         const isOpen = q.length > 0 || expandedDirs.has(d.path);
         const pad = 10 + depth * 14;
@@ -542,23 +551,29 @@ async function boot() {
           </button>`);
         if (isOpen) walk(d, depth + 1);
       }
-      for (const f of node.files) {
-        const meta = fileMeta(f.path);
-        const live = LIVE_WASM_FILES[f.path];
-        const active = f.path === activePath;
-        const dirty = isDirty(f.path);
-        const pad = 22 + depth * 14;
-        out.push(`
-          <button type="button" class="ide-file-row ${active ? "is-active" : ""} ${dirty ? "is-dirty" : ""}"
-                  data-file-path="${f.path}" style="padding-left:${pad}px;--lang-color:${meta.color}" title="${f.path}">
-            <span class="ide-file-dot"></span>
-            <span class="ide-file-name">${f.name}</span>
-            <span class="ide-file-meta">
-              ${live ? `<span class="ide-pill-live">LIVE</span>` : ""}
-            </span>
-          </button>`);
+
+      if (depth > 0) {
+        for (const f of topFiles) renderFileRow(f, depth);
       }
     };
+
+    function renderFileRow(f, depth) {
+      const meta = fileMeta(f.path);
+      const info = LIVE_FILE_INFO[f.path];
+      const active = f.path === activePath;
+      const dirty = isDirty(f.path);
+      const pad = 20 + depth * 14;
+      out.push(`
+        <button type="button" class="ide-file-row ${active ? "is-active" : ""} ${dirty ? "is-dirty" : ""}"
+                data-file-path="${f.path}" style="padding-left:${pad}px;--lang-color:${meta.color}" title="${f.path} — ${info ? info.label : ""}">
+          <span class="ide-file-dot"></span>
+          <span class="ide-file-name">${f.name}</span>
+          <span class="ide-file-meta">
+            ${info && !info.prebuilt ? `<span class="ide-pill-live">LIVE</span>` : ""}
+          </span>
+        </button>`);
+    }
+
     walk(rootNode, 0);
     $("ide-tree").innerHTML = out.join("");
   }
@@ -566,23 +581,22 @@ async function boot() {
   function renderRingPanel() {
     $("ring-wrap").innerHTML = FIB_RING_META.map((r, i) => {
       const cnt = lastCounts[i] || 0;
+      const info = LIVE_FILE_INFO[r.file];
       return `
-        <div class="ide-ring-card" style="--lang-color:${r.color}" data-open-path="${r.native}">
+        <div class="ide-ring-card" style="--lang-color:${r.color}" data-open-path="${r.file}">
           <div class="ide-ring-head">
             <span>${i + 1}. ${r.name}</span>
             <span class="ide-ring-fn">${cnt ? `${cnt} calls` : `→ ${r.calls}`}</span>
           </div>
-          <div class="ide-ring-fn">${r.fn}(n) → ${r.calls}(n-1) + (n-2)</div>
+          <div class="ide-ring-fn">${r.fn}(n) → ${r.calls}</div>
           <div class="ide-ring-files">
-            <button type="button" class="ide-ring-link" data-open-path="${r.native}">native</button>
-            <button type="button" class="ide-ring-link" data-open-path="${r.wasm}">wasm ${LIVE_WASM_FILES[r.wasm] ? "(LIVE)" : ""}</button>
-            <button type="button" class="ide-ring-link" data-open-path="${r.glue}">glue</button>
+            <button type="button" class="ide-ring-link" data-open-path="${r.file}">${r.file} ${info && !info.prebuilt ? "(LIVE)" : ""}</button>
+            <button type="button" class="ide-ring-link" data-open-path="${r.glue}">${r.glue}</button>
           </div>
         </div>`;
     }).join("");
   }
 
-  // --- Bottom Debugger & Playback
   function setBottomStatus(text, kind = "", progress) {
     const el = $("bottom-status");
     el.textContent = text;
@@ -597,12 +611,20 @@ async function boot() {
   function appendTerm(line) {
     const el = $("term-out");
     el.textContent += `\n${line}`;
-    el.parentElement.scrollTop = el.parentElement.scrollHeight;
+    el.scrollTop = el.scrollHeight;
   }
 
   function stopPlayback() {
     if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
     $("step-play").textContent = "▶ Play";
+  }
+
+  function switchBottomTab(name) {
+    for (const b of $$(".ide-btab")) b.classList.toggle("is-active", b.dataset.btab === name);
+    $("bpanel-debugger").hidden = name !== "debugger";
+    $("bpanel-terminal").hidden = name !== "terminal";
+    $("bpanel-ring").hidden = name !== "ring";
+    if (name === "terminal") $("term-input").focus();
   }
 
   function renderDebuggerAt(index) {
@@ -628,17 +650,11 @@ async function boot() {
       }
     }
 
-    // Highlight live executing & paused files right inside the Explorer Tree!
-    const stackPaths = new Set();
-    for (const f of activeFrames) {
-      const r = RING_BY_KEY[f.key];
-      if (r) { stackPaths.add(r.native); stackPaths.add(r.wasm); }
-    }
-    const curRing = RING_BY_KEY[ev.key];
-    const nowPaths = new Set(curRing ? [curRing.native, curRing.wasm] : []);
+    const stackPaths = new Set(activeFrames.map((f) => RING_BY_KEY[f.key]?.file).filter(Boolean));
+    const nowPath = RING_BY_KEY[ev.key]?.file;
     for (const row of $$(".ide-file-row")) {
       const p = row.dataset.filePath;
-      row.classList.toggle("is-exec-now", nowPaths.has(p));
+      row.classList.toggle("is-exec-now", p === nowPath);
       row.classList.toggle("is-exec-stack", stackPaths.has(p));
     }
 
@@ -651,7 +667,7 @@ async function boot() {
         ? (f.returning ? `▲ RETURNING ${f.returnedVal}` : (f.calleeLang ? `▼ CALLING ${f.calleeLang}` : "★ BASE CASE"))
         : `⏸ paused awaiting ${activeFrames[i + 1].lang}`;
       return `
-        <div class="ide-box ${isTop ? "is-top" : ""}" style="--lang-color:${r.color}" data-open-path="${r.wasm}">
+        <div class="ide-box ${isTop ? "is-top" : ""}" style="--lang-color:${r.color}" data-open-path="${r.file}">
           <div class="ide-box-head">
             <span class="ide-box-depth">#${f.depth}</span>
             <span class="ide-box-lang">${f.lang}</span>
@@ -678,9 +694,9 @@ async function boot() {
           <div class="ide-card"><div class="ide-card-lbl">Next Step</div><div class="ide-card-val">${ev.after}</div></div>
         </div>
         <div class="ide-ring-files">
-          <button type="button" class="ide-ring-link" data-open-path="${r.wasm}">Open ${r.wasm}</button>
-          <button type="button" class="ide-ring-link" data-open-path="${r.native}">Open ${r.native}</button>
+          <button type="button" class="ide-ring-link" data-open-path="${r.file}">Open ${r.file}</button>
           <button type="button" class="ide-ring-link" data-open-path="${r.glue}">Open ${r.glue}</button>
+          <button type="button" class="ide-ring-link" data-open-path="BUILD.bazel">Open BUILD.bazel</button>
         </div>
       `;
     } else {
@@ -691,71 +707,84 @@ async function boot() {
         <div class="ide-detail-row"><span class="ide-dk">Runtime</span><span>${ev.runtime}</span></div>
         <div class="ide-detail-row"><span class="ide-dk">Returned</span><code>${ev.value}</code></div>
         <div class="ide-ring-files">
-          <button type="button" class="ide-ring-link" data-open-path="${r.wasm}">Open ${r.wasm}</button>
-          <button type="button" class="ide-ring-link" data-open-path="${r.native}">Open ${r.native}</button>
+          <button type="button" class="ide-ring-link" data-open-path="${r.file}">Open ${r.file}</button>
+          <button type="button" class="ide-ring-link" data-open-path="${r.glue}">Open ${r.glue}</button>
         </div>
       `;
     }
   }
 
-  function triggerRun() {
+  function triggerRun(overrideN) {
     const btn = $("btn-run");
     if (runningId !== null) {
-      IdeRunner.kill();
+      BazelRunner.kill();
       runningId = null;
-      btn.textContent = "▶ Run";
+      btn.textContent = "▶ bazel run";
       btn.classList.remove("is-running");
       setBottomStatus("Stopped.", "error");
-      appendTerm("^C Stopped by user.");
+      appendTerm("^C Bazel run interrupted.");
       return;
     }
 
-    const n = Number($("fib-n").value);
+    // 1. Evaluate BUILD.bazel right in the browser!
+    let evaluated;
+    try {
+      evaluated = evaluateBuildBazel(files["BUILD.bazel"], files);
+    } catch (err) {
+      setBottomStatus(`BUILD.bazel error: ${err.message}`, "error");
+      appendTerm(`\n$ bazel run //:polyglot_fib\nERROR: ${err.message}`);
+      switchBottomTab("terminal");
+      return;
+    }
+
+    const { targets, plan } = evaluated;
+    const n = overrideN !== undefined ? overrideN : Number($("fib-n").value);
     if (!Number.isInteger(n) || n < 0 || n > 50) {
       setBottomStatus("Choose n between 0 and 50.", "error");
       return;
     }
+    $("fib-n").value = String(n);
+    $("run-entry-label").textContent = `${plan.entry}(`;
+    $("sb-target").textContent = `//:${plan.binaryName}`;
 
     btn.textContent = "■ Stop";
     btn.classList.add("is-running");
-    setBottomStatus(`Starting real WebAssembly toolchains for c_fib(${n})…`, "", -1);
-    appendTerm(`\n$ polyglot-ide run c_fib(${n})  # real WASM toolchains`);
+    setBottomStatus(`bazel run //:${plan.binaryName} -- ${n}…`, "", -1);
+    appendTerm(`\n$ bazel run //:${plan.binaryName} -- ${n}`);
+    appendTerm(`INFO: Analyzed target //:${plan.binaryName} (1 package loaded, ${targets.length} targets configured).`);
 
-    const id = IdeRunner.startFib(
-      {
-        n,
-        sources: {
-          c: files["wasm/c_fib.c"],
-          cpp: files["wasm/cpp_fib.cc"],
-          go: files["wasm/go/go_fib.go"],
-          python: files["wasm/py_fib.py"],
-          javascript: files["wasm/js_fib.mjs"],
-          java: files["wasm/JavaFib.java"],
-        },
-        modified: {
-          c: isDirty("wasm/c_fib.c"),
-          cpp: isDirty("wasm/cpp_fib.cc"),
-          go: isDirty("wasm/go/go_fib.go"),
-          python: isDirty("wasm/py_fib.py"),
-          javascript: isDirty("wasm/js_fib.mjs"),
-          java: isDirty("wasm/JavaFib.java"),
-        },
-      },
+    // Determine whether Java can be reached from `plan.entry` with input `n`
+    const entryOrder = ["c_fib", "cpp_fib", "js_fib", "rust_fib", "zig_fib", "swift_fib", "go_fib", "py_fib", "java_fib"];
+    const entryIdx = Math.max(0, entryOrder.indexOf(plan.entry));
+    const hopsToJava = (8 - entryIdx + 9) % 9;
+    const needsJvm = n > hopsToJava || plan.entry === "java_fib" || isDirty("src/JavaFib.java") || isDirty("glue/PolyglotDriver.java");
+
+    const dirty = {
+      c: isDirty(plan.c?.src || "src/c_fib.c"),
+      cpp: isDirty(plan.cpp?.src || "src/cpp_fib.cc"),
+      abi: isDirty("abi/fib_abi.h"),
+      go: isDirty(plan.go?.src || "src/go_fib.go"),
+    };
+
+    const id = BazelRunner.startWorkspace(
+      { n, plan, files: { ...files }, dirty, needsJvm },
       (msg) => {
         if (runningId !== id) return;
-        if (msg.type === "status") {
+        if (msg.type === "bazel_log") {
+          appendTerm(msg.line);
+        } else if (msg.type === "status") {
           setBottomStatus(msg.text, "", msg.progress);
-        } else if (msg.type === "done_fib") {
+        } else if (msg.type === "done_workspace") {
           runningId = null;
-          btn.textContent = "▶ Run";
+          btn.textContent = "▶ bazel run";
           btn.classList.remove("is-running");
           lastCounts = msg.counts;
           lastEvents = msg.events;
           const activeLangs = msg.counts.filter((c) => c > 0).length;
-          const buildNote = msg.buildMs ? ` · compiled in ${msg.buildMs} ms` : "";
-          const summary = `c_fib(${msg.n}) = ${msg.value} · ${msg.totalCalls} calls · ${activeLangs}/9 langs · peak depth ${msg.maxDepth}${buildNote} · ${msg.runMs} ms`;
+          const buildNote = msg.buildMs ? ` · built in ${msg.buildMs} ms` : "";
+          const summary = `${msg.entry}(${msg.n}) = ${msg.value} · ${msg.totalCalls} calls · ${activeLangs}/9 langs · peak depth ${msg.maxDepth}${buildNote} · ${msg.runMs} ms`;
           setBottomStatus(summary, "ok");
-          $("summary-inline").textContent = `c_fib(${msg.n}) = ${msg.value} (depth ${msg.maxDepth})`;
+          $("summary-inline").textContent = `${msg.entry}(${msg.n}) = ${msg.value} (depth ${msg.maxDepth})`;
           $("debugger-empty").hidden = true;
           $("debugger-body").hidden = false;
 
@@ -769,12 +798,11 @@ async function boot() {
 
           appendTerm(`✓ ${summary}`);
           appendTerm("  Calls per language: " + FIB_RING_META.map((r, i) => `${r.name}=${msg.counts[i]}`).join(", "));
-          appendTerm(msg.trace.split("\n").slice(0, 60).join("\n") + (msg.trace.split("\n").length > 60 ? "\n  … (see Call Stack Debugger to step through events)" : ""));
         } else if (msg.type === "error") {
           runningId = null;
-          btn.textContent = "▶ Run";
+          btn.textContent = "▶ bazel run";
           btn.classList.remove("is-running");
-          setBottomStatus("Execution failed — see Terminal tab.", "error");
+          setBottomStatus("Bazel run failed — see Bazel Terminal.", "error");
           appendTerm(`ERROR: ${msg.message}`);
           switchBottomTab("terminal");
         }
@@ -783,76 +811,116 @@ async function boot() {
     runningId = id;
   }
 
-  function switchBottomTab(name) {
-    for (const b of $$(".ide-btab")) b.classList.toggle("is-active", b.dataset.btab === name);
-    $("bpanel-debugger").hidden = name !== "debugger";
-    $("bpanel-ring").hidden = name !== "ring";
-    $("bpanel-terminal").hidden = name !== "terminal";
-  }
+  // --- Interactive Bazel CLI in Terminal!
+  function handleTerminalCommand(raw) {
+    const cmd = raw.trim();
+    if (!cmd) return;
+    appendTerm(`\npolyglot-bazel $ ${cmd}`);
 
-  // --- Template Focus Switcher
-  function applyTemplate(tpl) {
-    for (const b of $$(".ide-tpl-btn")) b.classList.toggle("is-active", b.dataset.tpl === tpl);
-    expandedDirs.clear();
-    if (tpl === "fib") {
-      ["examples", "examples/fib", "examples/fib/go"].forEach((d) => expandedDirs.add(d));
-      openTabs = ["examples/fib/cpp_fib.cc", "examples/fib/js_napi.cc", "examples/fib/run_fib.mjs", "examples/fib/JavaFib.java", "examples/fib/BUILD.bazel"].filter((p) => p in files);
-      openFile(openTabs[0]);
-      $("btn-repo-gh").href = `${GITHUB_REPO}/tree/main/examples/fib`;
-    } else if (tpl === "wasm") {
-      ["wasm", "wasm/go"].forEach((d) => expandedDirs.add(d));
-      openTabs = ["wasm/cpp_fib.cc", "wasm/js_fib.mjs", "wasm/go/go_fib.go", "wasm/py_fib.py", "wasm/JavaFib.java"].filter((p) => p in files);
-      openFile(openTabs[0]);
-      $("btn-repo-gh").href = `${GITHUB_REPO}/tree/main/wasm`;
-    } else if (tpl === "chain") {
-      ["chain", "chain/go"].forEach((d) => expandedDirs.add(d));
-      openTabs = ["chain/dispatcher.rs", "chain/polyglot_abi.h", "chain/cpp_part.cc", "chain/js_napi.cc", "chain/PolyglotHop.java"].filter((p) => p in files);
-      openFile(openTabs[0]);
-      $("btn-repo-gh").href = `${GITHUB_REPO}/tree/main/chain`;
-    } else {
-      for (const p of allPaths) expandAncestors(p);
-      renderTree();
-      $("btn-repo-gh").href = GITHUB_REPO;
+    if (cmd === "help") {
+      appendTerm([
+        "Available in-browser Bazel commands:",
+        "  bazel query //...                   List all targets parsed from BUILD.bazel",
+        "  bazel build //:all                  Analyze BUILD.bazel and verify all inputs/deps",
+        "  bazel run //:polyglot_fib -- <n>    Build & execute live across all 9 WASM runtimes",
+        "  bazel clean                         Restart workers and clear in-memory action cache",
+        "  clear                               Clear terminal output",
+      ].join("\n"));
+      return;
     }
+    if (cmd === "clear") {
+      $("term-out").textContent = "";
+      return;
+    }
+    if (cmd === "bazel clean") {
+      BazelRunner.kill();
+      appendTerm("INFO: Starting clean (terminated WASM workers & cleared in-memory action cache).");
+      return;
+    }
+    if (cmd.startsWith("bazel query")) {
+      try {
+        const { targets } = evaluateBuildBazel(files["BUILD.bazel"], files);
+        for (const t of targets) {
+          const srcs = (t.attrs.srcs || t.attrs.deps || []).join(", ");
+          appendTerm(`//:${t.attrs.name}  (${t.rule})  [${srcs}]`);
+        }
+        appendTerm(`INFO: ${targets.length} targets found.`);
+      } catch (err) {
+        appendTerm(`ERROR: ${err.message}`);
+      }
+      return;
+    }
+    if (cmd.startsWith("bazel build")) {
+      try {
+        const { targets, plan } = evaluateBuildBazel(files["BUILD.bazel"], files);
+        appendTerm(`INFO: Analyzed ${targets.length} targets from BUILD.bazel (entry=${plan.entry}, copts(c)=${JSON.stringify(plan.c?.copts)}, copts(cpp)=${JSON.stringify(plan.cpp?.copts)}).`);
+        appendTerm(`INFO: Build graph valid. Run 'bazel run //:${plan.binaryName} -- ${plan.defaultN}' to execute.`);
+      } catch (err) {
+        appendTerm(`ERROR: ${err.message}`);
+      }
+      return;
+    }
+    if (cmd.startsWith("bazel run")) {
+      const m = cmd.match(/--\s*(\d+)/);
+      const nVal = m ? Number(m[1]) : undefined;
+      triggerRun(nVal);
+      return;
+    }
+    appendTerm(`Unknown command: '${cmd}'. Type 'help' for in-browser Bazel commands.`);
   }
 
-  // --- Quick Open Modal (Cmd/Ctrl+P)
+  function applyTemplate(tplId) {
+    const tpl = WORKSPACE_TEMPLATES[tplId];
+    if (!tpl) return;
+    currentTpl = tplId;
+    for (const b of $$(".ide-tpl-btn")) b.classList.toggle("is-active", b.dataset.tpl === tplId);
+    for (const k of allPaths) files[k] = WORKSPACE_FILES[k];
+    for (const [k, v] of Object.entries(tpl.overrides)) files[k] = v;
+    openTabs = [...tpl.openTabs];
+    expandedDirs.clear();
+    ["abi", "glue", "src"].forEach((d) => expandedDirs.add(d));
+    try {
+      const { plan } = evaluateBuildBazel(files["BUILD.bazel"], files);
+      $("fib-n").value = String(plan.defaultN);
+      $("run-entry-label").textContent = `${plan.entry}(`;
+      $("sb-target").textContent = `//:${plan.binaryName}`;
+    } catch {}
+    openFile(tpl.active);
+    setBottomStatus(`Loaded template "${tpl.label}" — ${tpl.desc}`, "");
+  }
+
+  // --- Quick Open Modal
   let qoMatches = [];
   let qoIdx = 0;
-
   function openQuickOpen() {
     $("quickopen-modal").hidden = false;
     $("quickopen-input").value = "";
     renderQuickOpen("");
     $("quickopen-input").focus();
   }
-
-  function closeQuickOpen() {
-    $("quickopen-modal").hidden = true;
-  }
-
+  function closeQuickOpen() { $("quickopen-modal").hidden = true; }
   function renderQuickOpen(q) {
     const terms = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    qoMatches = allPaths.filter((p) => terms.every((t) => p.toLowerCase().includes(t))).slice(0, 30);
+    qoMatches = allPaths.filter((p) => terms.every((t) => p.toLowerCase().includes(t)));
     qoIdx = 0;
     $("quickopen-list").innerHTML = qoMatches.map((p, i) => {
       const m = fileMeta(p);
+      const info = LIVE_FILE_INFO[p];
       return `
         <button type="button" class="ide-qo-item ${i === 0 ? "is-sel" : ""}" data-qo-path="${p}">
           <span class="ide-file-dot" style="background:${m.color}"></span>
           <span>${p}</span>
-          ${LIVE_WASM_FILES[p] ? `<span class="ide-pill-live" style="margin-left:auto">LIVE</span>` : ""}
+          ${info && !info.prebuilt ? `<span class="ide-pill-live" style="margin-left:auto">LIVE</span>` : ""}
         </button>`;
     }).join("");
   }
 
-  // --- Wire UI Events
+  // --- Events
   $("ide-tree").addEventListener("click", (e) => {
     const dir = e.target.closest("[data-dir-path]");
     if (dir) {
       const p = dir.dataset.dirPath;
-      if (expandedDirs.has(p)) expandedDirs.delete(p);
-      else expandedDirs.add(p);
+      if (expandedDirs.has(p)) expandedDirs.delete(p); else expandedDirs.add(p);
       renderTree();
       return;
     }
@@ -867,36 +935,33 @@ async function boot() {
     if (tab) openFile(tab.dataset.tabPath);
   });
 
-  $("tree-filter").addEventListener("input", (e) => {
-    treeFilter = e.target.value;
-    renderTree();
-  });
-
+  $("tree-filter").addEventListener("input", (e) => { treeFilter = e.target.value; renderTree(); });
+  $("btn-reset-ws").addEventListener("click", () => applyTemplate(currentTpl));
   $("btn-collapse-all").addEventListener("click", () => { expandedDirs.clear(); renderTree(); });
-  $("btn-expand-all").addEventListener("click", () => { allPaths.forEach(expandAncestors); renderTree(); });
-
+  $("btn-expand-all").addEventListener("click", () => { ["abi", "glue", "src"].forEach((d) => expandedDirs.add(d)); renderTree(); });
   $("btn-revert").addEventListener("click", () => {
     if (!activePath) return;
-    files[activePath] = originalFiles[activePath];
+    files[activePath] = WORKSPACE_FILES[activePath];
+    syncRunBarFromBazel();
     openFile(activePath);
   });
 
-  for (const b of $$(".ide-tpl-btn")) {
-    b.addEventListener("click", () => applyTemplate(b.dataset.tpl));
-  }
-
-  for (const b of $$(".ide-btab")) {
-    b.addEventListener("click", () => switchBottomTab(b.dataset.btab));
-  }
+  for (const b of $$(".ide-tpl-btn")) b.addEventListener("click", () => applyTemplate(b.dataset.tpl));
+  for (const b of $$(".ide-btab")) b.addEventListener("click", () => switchBottomTab(b.dataset.btab));
 
   $("ide-bottom").addEventListener("click", (e) => {
     const el = e.target.closest("[data-open-path]");
-    if (el && el.dataset.openPath in files) {
-      openFile(el.dataset.openPath);
-    }
+    if (el && el.dataset.openPath in files) openFile(el.dataset.openPath);
   });
 
-  $("btn-run").addEventListener("click", triggerRun);
+  $("term-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = $("term-input").value;
+    $("term-input").value = "";
+    handleTerminalCommand(val);
+  });
+
+  $("btn-run").addEventListener("click", () => triggerRun());
   $("step-first").addEventListener("click", () => { stopPlayback(); renderDebuggerAt(0); });
   $("step-prev").addEventListener("click", () => { stopPlayback(); renderDebuggerAt(cursor - 1); });
   $("step-next").addEventListener("click", () => { stopPlayback(); renderDebuggerAt(cursor + 1); });
@@ -921,7 +986,7 @@ async function boot() {
   $("btn-quickopen").addEventListener("click", openQuickOpen);
   $("act-debug").addEventListener("click", () => {
     const bot = $("ide-bottom");
-    bot.style.height = bot.offsetHeight < 60 ? "300px" : "34px";
+    bot.style.height = bot.offsetHeight < 60 ? "310px" : "34px";
   });
   $("btn-toggle-bottom").addEventListener("click", () => {
     const bot = $("ide-bottom");
@@ -934,7 +999,6 @@ async function boot() {
     editorView.dispatch({ effects: themeSlot.reconfigure(next === "dark" ? oneDark : []) });
   });
 
-  // Quick Open interactions + Cmd/Ctrl+P shortcut
   $("quickopen-modal").addEventListener("click", (e) => {
     if (e.target === $("quickopen-modal")) closeQuickOpen();
     const item = e.target.closest("[data-qo-path]");
@@ -965,14 +1029,11 @@ async function boot() {
     }
   });
 
-  // Drag splitters (sidebar width + bottom panel height)
   $("vsplit").addEventListener("mousedown", (e) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = $("ide-sidebar").offsetWidth;
-    const onMove = (ev) => {
-      $("ide-sidebar").style.width = `${Math.max(180, Math.min(520, startW + (ev.clientX - startX)))}px`;
-    };
+    const onMove = (ev) => { $("ide-sidebar").style.width = `${Math.max(180, Math.min(520, startW + (ev.clientX - startX)))}px`; };
     const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -982,20 +1043,15 @@ async function boot() {
     e.preventDefault();
     const startY = e.clientY;
     const startH = $("ide-bottom").offsetHeight;
-    const onMove = (ev) => {
-      $("ide-bottom").style.height = `${Math.max(34, Math.min(window.innerHeight * 0.78, startH - (ev.clientY - startY)))}px`;
-    };
+    const onMove = (ev) => { $("ide-bottom").style.height = `${Math.max(34, Math.min(window.innerHeight * 0.78, startH - (ev.clientY - startY)))}px`; };
     const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   });
 
   renderRingPanel();
+  syncRunBarFromBazel();
   openFile(activePath);
 }
 
-boot().catch((err) => {
-  const el = document.getElementById("bottom-status");
-  if (el) { el.textContent = String(err); el.dataset.kind = "error"; }
-  console.error(err);
-});
+boot();

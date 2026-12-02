@@ -158,16 +158,17 @@ public class PolyglotDriver {
     ]);
   }
 
-  async function compileJava(hopSource, fibSource, emit) {
+  async function compileJava(hopSource, fibSource, driverSource, javacopts, emit) {
     workspace.set("PolyglotHop.java", enc.encode(hopSource));
     workspace.set("JavaFib.java", enc.encode(fibSource));
-    workspace.set("PolyglotDriver.java", enc.encode(DRIVER_JAVA));
-    emit({ type: "status", text: "Compiling Java sources with real OpenJDK 27 javac…", progress: -1 });
+    workspace.set("PolyglotDriver.java", enc.encode(driverSource || DRIVER_JAVA));
+    const opts = Array.isArray(javacopts) ? javacopts : [];
+    emit({ type: "status", text: `Compiling Java sources with real OpenJDK 27 javac ${opts.join(" ")}…`.trim(), progress: -1 });
     let errText = "";
     const res = await runJava({
       factory,
       jdk,
-      args: toolArgs("javac", ["PolyglotHop.java", "JavaFib.java", "PolyglotDriver.java"], JVM_OPTIONS),
+      args: toolArgs("javac", [...opts, "PolyglotHop.java", "JavaFib.java", "PolyglotDriver.java"], JVM_OPTIONS),
       workspace: [...workspace],
       stdout: (b) => { errText += dec.decode(b, { stream: true }); },
       stderr: (b) => { errText += dec.decode(b, { stream: true }); },
@@ -183,7 +184,7 @@ public class PolyglotDriver {
     if (res.code !== 0) {
       throw new Error(`javac failed (exit ${res.code}):\n${errText}`);
     }
-    compiledKey = hopSource + "\n---\n" + fibSource;
+    compiledKey = hopSource + "\n---\n" + fibSource + "\n---\n" + (driverSource || "") + "\n---\n" + opts.join(" ");
   }
 
   function startPersistentJvm(emit) {
@@ -278,10 +279,11 @@ public class PolyglotDriver {
         const t0 = performance.now();
         await ensureJdk(emit);
         let compiled = false;
-        const nextKey = msg.javaSource + "\n---\n" + msg.javaFibSource;
+        const opts = Array.isArray(msg.javacopts) ? msg.javacopts : [];
+        const nextKey = msg.javaSource + "\n---\n" + msg.javaFibSource + "\n---\n" + (msg.driverSource || "") + "\n---\n" + opts.join(" ");
         if (compiledKey !== nextKey || !liveInput) {
           if (compiledKey !== nextKey) {
-            await compileJava(msg.javaSource, msg.javaFibSource, emit);
+            await compileJava(msg.javaSource, msg.javaFibSource, msg.driverSource, opts, emit);
             compiled = true;
           }
           await startPersistentJvm(emit);
