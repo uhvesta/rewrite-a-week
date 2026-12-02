@@ -29,16 +29,22 @@ static jint JNICALL jni_native_depth(JNIEnv *env, jclass cls, jlong ctx_ptr) {
     return polyglot_ctx_depth((const PolyglotCtx *)(uintptr_t)ctx_ptr);
 }
 
-static jlong JNICALL jni_native_get_value(JNIEnv *env, jclass cls, jlong ctx_ptr) {
+static jint JNICALL jni_native_get_tag(JNIEnv *env, jclass cls, jlong ctx_ptr) {
     (void)env;
     (void)cls;
-    return (jlong)polyglot_ctx_get_value((const PolyglotCtx *)(uintptr_t)ctx_ptr);
+    return (jint)polyglot_ctx_get_tag((const PolyglotCtx *)(uintptr_t)ctx_ptr);
 }
 
-static void JNICALL jni_native_set_value(JNIEnv *env, jclass cls, jlong ctx_ptr, jlong val) {
+static jlong JNICALL jni_native_get_payload(JNIEnv *env, jclass cls, jlong ctx_ptr) {
     (void)env;
     (void)cls;
-    polyglot_ctx_set_value((PolyglotCtx *)(uintptr_t)ctx_ptr, (int64_t)val);
+    return (jlong)polyglot_ctx_get_raw_payload((const PolyglotCtx *)(uintptr_t)ctx_ptr);
+}
+
+static void JNICALL jni_native_set_tagged(JNIEnv *env, jclass cls, jlong ctx_ptr, jint tag, jlong payload) {
+    (void)env;
+    (void)cls;
+    polyglot_ctx_set_tagged((PolyglotCtx *)(uintptr_t)ctx_ptr, (uint32_t)tag, (int64_t)payload);
 }
 
 static void JNICALL jni_native_trace(JNIEnv *env, jclass cls, jlong ctx_ptr, jstring line) {
@@ -162,8 +168,9 @@ static int init_jvm(PolyglotCtx *ctx, JNIEnv **env_out) {
     static JNINativeMethod methods[] = {
         {"nativeStep", "(J)I", (void *)&jni_native_step},
         {"nativeDepth", "(J)I", (void *)&jni_native_depth},
-        {"nativeGetValue", "(J)J", (void *)&jni_native_get_value},
-        {"nativeSetValue", "(JJ)V", (void *)&jni_native_set_value},
+        {"nativeGetTag", "(J)I", (void *)&jni_native_get_tag},
+        {"nativeGetPayload", "(J)J", (void *)&jni_native_get_payload},
+        {"nativeSetTagged", "(JIJ)V", (void *)&jni_native_set_tagged},
         {"nativeTrace", "(JLjava/lang/String;)V", (void *)&jni_native_trace},
         {"nativeNext", "(J)I", (void *)&jni_native_next},
     };

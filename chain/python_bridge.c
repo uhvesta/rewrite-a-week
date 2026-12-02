@@ -135,13 +135,14 @@ static int init_python_runtime(PolyglotCtx *ctx) {
 
     PyObject *res = p_PyObject_CallFunction(
         init_fn,
-        "KKKKKK",
+        "KKKKKKK",
         (unsigned long long)(uintptr_t)&polyglot_next,
         (unsigned long long)(uintptr_t)&polyglot_trace_append,
         (unsigned long long)(uintptr_t)&polyglot_ctx_step,
         (unsigned long long)(uintptr_t)&polyglot_ctx_depth,
-        (unsigned long long)(uintptr_t)&polyglot_ctx_get_value,
-        (unsigned long long)(uintptr_t)&polyglot_ctx_set_value);
+        (unsigned long long)(uintptr_t)&polyglot_ctx_get_tag,
+        (unsigned long long)(uintptr_t)&polyglot_ctx_get_raw_payload,
+        (unsigned long long)(uintptr_t)&polyglot_ctx_set_tagged);
     p_Py_DecRef(init_fn);
     if (!res) {
         p_PyErr_Print();

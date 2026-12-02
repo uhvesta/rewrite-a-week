@@ -1,8 +1,0 @@
-load("@rules_java//java:java_library.bzl", "java_library")
-
-package(default_visibility = ["//wasm:__pkg__"])
-
-java_library(
-    name = "polyglot_hop_wasm_jar",
-    srcs = ["PolyglotHopWasm.java"],
-)

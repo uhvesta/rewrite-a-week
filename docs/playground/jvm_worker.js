@@ -1,0 +1,259 @@
+// Real OpenJDK 27 JVM Worker powered by uhvesta/browser-jvm (HotSpot Zero VM in WebAssembly).
+//
+// Emscripten spawns each JVM pthread as a Worker running this exact script with
+// self.name === "em-pthread". Only the main JVM worker runs host().
+"use strict";
+
+const JVM_BASE =
+  self.location.hostname === "uhvesta.github.io"
+    ? "/browser-jvm/playground/"
+    : "https://uhvesta.github.io/browser-jvm/playground/";
+
+importScripts(JVM_BASE + "java.js");
+
+if (self.name !== "em-pthread") {
+  importScripts(JVM_BASE + "jvm-host.js");
+  host();
+}
+
+function host() {
+  const { runJava, fetchBundle, toolArgs } = self.JvmHost;
+  const JVM_OPTIONS = ["-XX:+UseSerialGC", "-XX:-UsePerfData"];
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  // Driver passing the PolyglotVal tagged union (sealed interface + records) through OpenJDK 27!
+  const DRIVER_JAVA = `import java.io.BufferedReader;
+import java.io.InputStreamReader;
+
+public class PolyglotDriver {
+    private static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in));
+
+    private static PolyglotHop.PolyglotVal decode(int tag, long pay) {
+        return switch (tag) {
+            case 1 -> new PolyglotHop.PairVal((int) (pay >>> 32), (int) pay);
+            case 2 -> new PolyglotHop.RatioVal((int) (pay >>> 32), (int) pay);
+            default -> new PolyglotHop.IntVal(pay);
+        };
+    }
+
+    private static int tagOf(PolyglotHop.PolyglotVal v) {
+        return switch (v) {
+            case PolyglotHop.IntVal ignored -> 0;
+            case PolyglotHop.PairVal ignored -> 1;
+            case PolyglotHop.RatioVal ignored -> 2;
+        };
+    }
+
+    private static long payOf(PolyglotHop.PolyglotVal v) {
+        return switch (v) {
+            case PolyglotHop.IntVal(long x) -> x;
+            case PolyglotHop.PairVal(int a, int b) -> ((long) a << 32) | (b & 0xFFFFFFFFL);
+            case PolyglotHop.RatioVal(int n, int d) -> ((long) n << 32) | (d & 0xFFFFFFFFL);
+        };
+    }
+
+    private static String runHop(int bTag, long bPay) throws Exception {
+        PolyglotHop.PolyglotVal before = decode(bTag, bPay);
+        PolyglotHop.PolyglotVal after = PolyglotHop.transform(before);
+        int aTag = tagOf(after);
+        long aPay = payOf(after);
+        System.out.println("NEXT " + bTag + " " + bPay + " " + aTag + " " + aPay);
+        System.out.flush();
+        while (true) {
+            String line = IN.readLine();
+            if (line == null) return aTag + " " + aPay;
+            if (line.startsWith("HOP ")) {
+                String[] p = line.split("\\\\s+");
+                String nested = runHop(Integer.parseInt(p[1]), Long.parseLong(p[2]));
+                System.out.println("DONE " + nested);
+                System.out.flush();
+            } else if (line.startsWith("RES ")) {
+                return line.substring(4).trim();
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("READY " + Runtime.version());
+        System.out.flush();
+        String line;
+        while ((line = IN.readLine()) != null) {
+            if (line.startsWith("HOP ")) {
+                String[] p = line.split("\\\\s+");
+                String res = runHop(Integer.parseInt(p[1]), Long.parseLong(p[2]));
+                System.out.println("DONE " + res);
+                System.out.flush();
+            } else if (line.equals("QUIT")) {
+                break;
+            }
+        }
+    }
+}
+`;
+
+  let sabCtrl = null;
+  let sabBytes = null;
+
+  function signalWorker(state, payloadObj) {
+    if (!sabCtrl || !sabBytes) return;
+    const raw = enc.encode(JSON.stringify(payloadObj));
+    sabBytes.set(raw.subarray(0, sabBytes.length), 0);
+    Atomics.store(sabCtrl, 1, Math.min(raw.length, sabBytes.length));
+    Atomics.store(sabCtrl, 0, state);
+    Atomics.notify(sabCtrl, 0);
+  }
+
+  let factory = null;
+  let wasm = null;
+  let jdk = null;
+  let workspace = new Map();
+  let compiledSource = null;
+  let liveInput = null;
+  let jvmVersion = "OpenJDK 27";
+  let readyResolve = null;
+
+  async function ensureJdk(emit) {
+    if (wasm && jdk) return;
+    factory = self.createJava;
+    emit({ type: "status", text: "Downloading OpenJDK 27 WebAssembly (uhvesta/browser-jvm)…", progress: 0 });
+    const compiled = WebAssembly.compileStreaming(fetch(JVM_BASE + "java.wasm")).catch(async () =>
+      WebAssembly.compile(await (await fetch(JVM_BASE + "java.wasm")).arrayBuffer())
+    );
+    [wasm, jdk] = await Promise.all([
+      compiled,
+      fetchBundle(JVM_BASE + "jdk.bundle.gz", (loaded, total) => {
+        emit({
+          type: "status",
+          text: `Downloading OpenJDK 27 WebAssembly · ${(loaded / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB`,
+          progress: total ? Math.min(loaded / total, 1) : -1,
+        });
+      }),
+    ]);
+  }
+
+  async function compileJava(javaSource, emit) {
+    workspace.set("PolyglotHop.java", enc.encode(javaSource));
+    workspace.set("PolyglotDriver.java", enc.encode(DRIVER_JAVA));
+    emit({ type: "status", text: "Compiling PolyglotHop.java with real OpenJDK 27 javac…", progress: -1 });
+    let errText = "";
+    const res = await runJava({
+      factory,
+      jdk,
+      args: toolArgs("javac", ["PolyglotHop.java", "PolyglotDriver.java"], JVM_OPTIONS),
+      workspace: [...workspace],
+      stdout: (b) => { errText += dec.decode(b, { stream: true }); },
+      stderr: (b) => { errText += dec.decode(b, { stream: true }); },
+      options: {
+        instantiateWasm(imports, done) {
+          WebAssembly.instantiate(wasm, imports).then((inst) => done(inst, wasm));
+          return {};
+        },
+      },
+    });
+    errText += dec.decode();
+    workspace = new Map(res.workspace);
+    if (res.code !== 0) {
+      throw new Error(`javac failed (exit ${res.code}):\n${errText}`);
+    }
+    compiledSource = javaSource;
+  }
+
+  function startPersistentJvm(emit) {
+    if (liveInput) {
+      try { liveInput.write(enc.encode("QUIT\n")); liveInput.end(); } catch {}
+      liveInput = null;
+    }
+    emit({ type: "status", text: "Starting OpenJDK 27 HotSpot Zero VM…", progress: -1 });
+
+    let lineBuf = "";
+    let stderrBuf = "";
+    return new Promise((resolve, reject) => {
+      readyResolve = resolve;
+      runJava({
+        factory,
+        jdk,
+        args: toolArgs("java", ["PolyglotDriver"], JVM_OPTIONS),
+        workspace: [...workspace],
+        stdin: (inp) => { liveInput = inp; },
+        stdout: (bytes) => {
+          lineBuf += dec.decode(bytes, { stream: true });
+          let nl;
+          while ((nl = lineBuf.indexOf("\n")) !== -1) {
+            const line = lineBuf.slice(0, nl).trim();
+            lineBuf = lineBuf.slice(nl + 1);
+            if (!line) continue;
+            if (line.startsWith("READY ")) {
+              jvmVersion = "OpenJDK " + line.slice(6).trim();
+              if (readyResolve) { const fn = readyResolve; readyResolve = null; fn(jvmVersion); }
+            } else if (line.startsWith("NEXT ")) {
+              const [, bTag, bPay, aTag, aPay] = line.split(/\s+/);
+              signalWorker(1, { bTag: Number(bTag), bPay, aTag: Number(aTag), aPay, version: jvmVersion });
+            } else if (line.startsWith("DONE ")) {
+              const [, fTag, fPay] = line.split(/\s+/);
+              signalWorker(2, { fTag: Number(fTag), fPay, version: jvmVersion });
+            }
+          }
+        },
+        stderr: (bytes) => { stderrBuf += dec.decode(bytes, { stream: true }); },
+        options: {
+          instantiateWasm(imports, done) {
+            WebAssembly.instantiate(wasm, imports).then((inst) => done(inst, wasm));
+            return {};
+          },
+        },
+      })
+        .then((res) => {
+          liveInput = null;
+          if (readyResolve) {
+            const fn = readyResolve; readyResolve = null;
+            reject(new Error(`OpenJDK exited early (${res.code}): ${stderrBuf}`));
+          } else if (res.code !== 0) {
+            signalWorker(3, { error: `OpenJDK exited (${res.code}): ${stderrBuf}` });
+          }
+        })
+        .catch((err) => {
+          liveInput = null;
+          if (readyResolve) { const fn = readyResolve; readyResolve = null; reject(err); }
+          else signalWorker(3, { error: String((err && err.message) || err) });
+        });
+    });
+  }
+
+  let port = null;
+  self.onmessage = async (e) => {
+    const msg = e.data;
+    if (msg.type === "attach") {
+      port = msg.port;
+      sabCtrl = new Int32Array(msg.sab, 0, 4);
+      sabBytes = new Uint8Array(msg.sab, 16);
+      port.onmessage = (pe) => {
+        const m = pe.data;
+        if (!liveInput) { signalWorker(3, { error: "OpenJDK VM is not running" }); return; }
+        if (m.type === "hop") liveInput.write(enc.encode(`HOP ${m.tag} ${m.pay}\n`));
+        else if (m.type === "res") liveInput.write(enc.encode(`RES ${m.tag} ${m.pay}\n`));
+      };
+      self.postMessage({ type: "attached" });
+      return;
+    }
+
+    if (msg.type === "prepare") {
+      const emit = (m) => self.postMessage({ ...m, id: msg.id });
+      try {
+        const t0 = performance.now();
+        await ensureJdk(emit);
+        let compiled = false;
+        if (compiledSource !== msg.javaSource || !liveInput) {
+          if (compiledSource !== msg.javaSource) {
+            await compileJava(msg.javaSource, emit);
+            compiled = true;
+          }
+          await startPersistentJvm(emit);
+        }
+        emit({ type: "prepared", version: jvmVersion, buildMs: compiled ? Math.round(performance.now() - t0) : 0 });
+      } catch (err) {
+        emit({ type: "prepare_error", message: String((err && err.message) || err) });
+      }
+    }
+  };
+}

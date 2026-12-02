@@ -1,37 +1,32 @@
 # Architecture
 
-## Native 9-Language In-Process FFI
+## Native 9-Language In-Process FFI & Tagged Unions
 
-All 9 languages share a single C ABI header (`chain/polyglot_abi.h`) and pass one `PolyglotCtx*` pointer down the entire call stack without spawning child processes or using IPC:
+All 9 languages share one 16-byte LLVM-native tagged union (`Int(i64) | Pair(i32, i32) | Ratio(i32, i32)`) dispatched by a **Rust core dispatcher** (`chain/dispatcher.rs`, minimizing C glue to only what CPython `<Python.h>`, JNI `<jni.h>`, and cgo require):
+
+- **Rust** uses `#[repr(C, u32)] enum PolyglotVal` with zero conversion (byte-for-byte identical to the LLVM ABI layout).
+- **Zig** uses `union(enum)`, **Swift** uses an `enum` with associated values, **C++** uses `std::variant` + `std::visit`, **Go** uses a sealed interface, **Python 3.14** uses `@dataclass` + structural `match`, **Java 21/27** uses a `sealed interface` + `record`s + pattern-matching `switch`, and **JavaScript** uses a discriminated union.
 
 ```mermaid
 flowchart LR
-    JS["JavaScript<br/>(Node v24 N-API)"] --> D["C Dispatcher<br/>(polyglot_abi.h)"]
+    JS["JavaScript<br/>(Node v24 N-API)"] --> D["Rust Dispatcher<br/>(chain/dispatcher.rs)"]
     D --> C["C (LLVM)"]
-    D --> CPP["C++ (libc++)"]
-    D --> RS["Rust (1.100)"]
-    D --> ZIG["Zig (0.17)"]
-    D --> SW["Swift (6.4 @_cdecl)"]
-    D --> GO["Go (1.27 c-shared)"]
-    D --> PY["Python (3.14 libpython)"]
-    D --> JV["Java (JDK21 libjvm)"]
+    D --> CPP["C++ (std::variant)"]
+    D --> RS["Rust (enum)"]
+    D --> ZIG["Zig (union(enum))"]
+    D --> SW["Swift (enum)"]
+    D --> GO["Go (sealed interface)"]
+    D --> PY["Python (match)"]
+    D --> JV["Java (sealed record)"]
     D --> JS
 ```
 
-### Runtime Coexistence Notes
+## Real Full Toolchains in the Browser (Zero Toys)
 
-Running **V8 (Node.js)**, **HotSpot JVM (OpenJDK 21)**, **Go runtime (`c-shared`)**, **CPython 3.14**, and **Swift runtime** inside one OS process requires three subtle invariants:
+In the browser (`docs/playground/`), every language runs on its real WebAssembly toolchain:
 
-1. **CPython GIL re-entry (`chain/python_bridge.c`)**: When Python calls back into C via `ctypes.CFUNCTYPE`, `ctypes` releases the GIL. Re-entering Python deeper in the same stack (e.g., `Python → Go → Python`) therefore wraps every `PyObject_CallFunction` in `PyGILState_Ensure()` / `PyGILState_Release()`.
-2. **Go ↔ HotSpot signal handlers (`chain/go_bridge.c`, `chain/java_bridge.c`)**: `GODEBUG=asyncpreemptoff=1` disables Go's `SIGURG` async preemption, `java_bridge.c` preloads Go's `c-shared` runtime before calling `JNI_CreateJavaVM`, and the JVM starts with `-Xrs` so HotSpot does not clobber host signal handlers.
-3. **Zero circular link dependencies**: C, C++, Rust, Zig, and Swift link statically into `libpolyglot_napi.node.dylib`; Go (`c-shared`), `libpython3.14`, and `libjvm` are loaded via `dlopen` from Bazel runfiles and receive `polyglot_next` / `polyglot_trace_append` function pointers at initialization time (with JNI `RegisterNatives` for Java and `ctypes.CFUNCTYPE` for Python).
-
-## Browser WebAssembly Playground
-
-In the browser (`docs/playground/worker.js`), the exact same unbroken synchronous call stack runs inside a dedicated Web Worker:
-
-- **C, C++, Rust, Zig, Swift** are tiny freestanding `.wasm` modules importing `env.wasm_enter`, `env.wasm_next`, and `env.wasm_exit`.
-- **Java** compiles `PolyglotHopWasm.java` with OpenJDK 21 `javac` into a real `.class` file (`0xCAFEBABE`), which `minijvm.wasm` (a Rust JVM bytecode interpreter compiled to `wasm32`) parses and interprets instruction-by-instruction, dispatching `invokestatic` directly to `env.wasm_next`.
-- **Go** ships both a prebuilt `go_hop.wasm` and the real Go 1.27 `cmd/compile.wasm` + `cmd/link.wasm` + precompiled `gopkg.bin` stdlib (including `syscall/js`), so editing Go source recompiles a real `.wasm` binary right in the browser.
-- **C** also ships `c2wasm.wasm`, a Rust-built C-to-WASM compiler that compiles edited C functions directly to WebAssembly 1.0 binary opcodes in milliseconds.
-- **Python** executes edited Python source live inside Pyodide (CPython compiled to WebAssembly) and calls `js.wasmNextStr(...)` synchronously back into the worker dispatcher.
+- **C & C++**: Instant Bazel-compiled `@llvm` modules (`c_hop.wasm`, `cpp_hop.wasm`), plus **real LLVM 22 `clang`, `clang++`, and `wasm-ld`** via `@yowasp/clang` whenever you edit C or C++ source.
+- **Java**: **Real OpenJDK 27 (`javac` + HotSpot Zero VM)** from [`uhvesta/browser-jvm`](https://github.com/uhvesta/browser-jvm) running in `jvm_worker.js`. A COOP/COEP Service Worker (`sw.js`) enables `SharedArrayBuffer`, allowing `worker.js` to hand off synchronously into OpenJDK 27 via `Atomics.wait` while OpenJDK's own call stack stays suspended (supporting recursive `Java → ... → Java` re-entry!).
+- **Go**: Instant Bazel-compiled `go_hop.wasm`, plus **real Go 1.27 `cmd/compile.wasm` + `cmd/link.wasm` + stdlib (`gopkg.bin.gz`)** compiled from our Bazel `@rules_go` SDK.
+- **Python**: **Real CPython in WebAssembly** via Pyodide.
+- **Rust, Zig, Swift**: Real freestanding `wasm32` modules compiled hermetically by Bazel (`rustc 1.100`, `zig 0.17`, Embedded Swift `6.4.2`), exchanging `(tag: i32, payload: i64)` directly in WASM registers.

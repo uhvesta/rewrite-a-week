@@ -5,12 +5,16 @@ hide:
 
 # Playground
 
-Build any sequence of all **9 languages** — C, C++, Rust, Zig, Swift, Go, Python, JavaScript, and Java — and run them on **one unbroken call stack right in your browser**. Nothing is sent to a server: every language executes in WebAssembly or your browser's JS engine.
+Build any sequence of all **9 languages** — C, C++, Rust, Zig, Swift, Go, Python, JavaScript, and Java — passing a **native algebraic data type (tagged union `Int | Pair | Ratio`)** down **one unbroken call stack right in your browser**. Nothing is sent to a server, and every runtime is a real toolchain in WebAssembly (zero toy compilers or interpreters):
 
-- Edit **JavaScript**, **Python** (real CPython WASM via Pyodide), **C** (compiled live to `.wasm` by `c2wasm.wasm`), or **Go** (compiled live with the real Go 1.27 `cmd/compile.wasm` + `cmd/link.wasm`!).
-- **C++**, **Rust**, **Zig**, **Swift** (Embedded Swift 6.4), and **Java** (`javac`-compiled OpenJDK 21 `.class` bytecode running on `minijvm.wasm`) are compiled hermetically by Bazel into WebAssembly modules.
+- **JavaScript** — live-editable native browser JS (discriminated union)
+- **Python** — live-editable real CPython compiled to WebAssembly via **Pyodide** (`@dataclass` + `match`)
+- **Go** — live-editable real **Go 1.27** `cmd/compile.wasm` + `cmd/link.wasm` (sealed interface)
+- **C** & **C++** — live-editable real **LLVM 22 `clang` / `clang++` + `wasm-ld`** via `@yowasp/clang`
+- **Java** — live-editable real **OpenJDK 27 `javac` + HotSpot Zero VM** via [`uhvesta/browser-jvm`](https://github.com/uhvesta/browser-jvm) (`sealed interface` + `record`s + pattern `switch`)
+- **Rust** (`enum PolyglotVal`), **Zig** (`union(enum)`), **Swift** (Embedded Swift 6.4 `enum`) — compiled hermetically by Bazel to `wasm32`
 
 <div id="pg-playground"><noscript>The playground needs JavaScript.</noscript></div>
 
 !!! note
-    **Instant first run:** C, C++, Rust, Zig, Swift, Java (`minijvm.wasm` + `PolyglotHopWasm.class`), and `c2wasm.wasm` total ~110 KB combined. `go_hop.wasm` (~1.9 MB) loads on first Go run; Pyodide loads on first Python run; the full Go `cmd/compile.wasm` + `cmd/link.wasm` toolchain (~18 MB, cached) downloads only when you edit Go source code.
+    Toolchains download lazily only when needed and are cached by the browser: freestanding C/C++/Rust/Zig/Swift WASM modules total < 2 KB; Go (`go_hop.wasm`, ~1.9 MB), Pyodide (CPython), OpenJDK 27 (`browser-jvm`, ~22 MB), `@yowasp/clang` (on C/C++ edits), and Go `compile.wasm` + `link.wasm` (~18 MB, on Go edits) load on demand.

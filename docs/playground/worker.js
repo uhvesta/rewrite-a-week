@@ -1,90 +1,77 @@
-// Polyglot 9-Language FFI Chain Web Worker.
+// Polyglot 9-Language Tagged-Union FFI Chain Web Worker — 100% REAL toolchains in WebAssembly.
 //
-// Runs all 9 languages FOR REAL in WebAssembly / Browser on ONE unbroken call stack:
-//   0 C          : Bazel @llvm c_hop.wasm, OR live-compiled via c2wasm.wasm
-//   1 C++        : Bazel @llvm cpp_hop.wasm
-//   2 Rust       : Bazel @rules_rust rust_hop.wasm
-//   3 Zig        : Bazel @rules_zig zig_hop.wasm
-//   4 Swift      : Bazel @swift_toolchains Embedded Swift 6.4 swift_hop.wasm
-//   5 Go         : Bazel @rules_go go_hop.wasm, OR live-compiled via Go cmd/compile.wasm + cmd/link.wasm
-//   6 Python     : Real CPython compiled to WASM via Pyodide
-//   7 JavaScript : Native Browser JS engine inside this Web Worker
-//   8 Java       : Bazel OpenJDK 21 PolyglotHopWasm.class interpreted by minijvm.wasm
+//   0 C          : Bazel @llvm c_hop.wasm, OR live-compiled by REAL LLVM 22 clang + wasm-ld (@yowasp/clang)
+//   1 C++        : Bazel @llvm cpp_hop.wasm, OR live-compiled by REAL LLVM 22 clang++ + wasm-ld (@yowasp/clang)
+//   2 Rust       : Bazel @rules_rust rust_hop.wasm (enum PolyglotVal)
+//   3 Zig        : Bazel @rules_zig zig_hop.wasm (union(enum) PolyglotVal)
+//   4 Swift      : Bazel @swift_toolchains swift_hop.wasm (Embedded Swift 6.4.2 enum PolyglotVal)
+//   5 Go         : Bazel @rules_go go_hop.wasm, OR live-compiled by REAL Go 1.27 cmd/compile.wasm + cmd/link.wasm
+//   6 Python     : REAL CPython compiled to WebAssembly (Pyodide, @dataclass + match)
+//   7 JavaScript : Native Browser JS engine (discriminated union)
+//   8 Java       : REAL OpenJDK 27 (javac + HotSpot Zero VM via uhvesta/browser-jvm, sealed records)
 "use strict";
 
 const LANG_META = {
-  0: { key: "c",          name: "C",          runtime: "LLVM clang wasm32" },
-  1: { key: "cpp",        name: "C++",        runtime: "LLVM clang++ wasm32" },
-  2: { key: "rust",       name: "Rust",       runtime: "rustc 1.100 wasm32" },
-  3: { key: "zig",        name: "Zig",        runtime: "zig 0.17 wasm32" },
-  4: { key: "swift",      name: "Swift",      runtime: "Embedded Swift 6.4 wasm32" },
-  5: { key: "go",         name: "Go",         runtime: "go 1.27 js/wasm" },
-  6: { key: "python",     name: "Python",     runtime: "CPython WASM (Pyodide)" },
-  7: { key: "javascript", name: "JavaScript", runtime: "Browser JS Engine" },
-  8: { key: "java",       name: "Java",       runtime: "OpenJDK 21 .class on minijvm.wasm" },
+  0: { key: "c",          name: "C",          runtime: "LLVM clang wasm32 (tagged union)" },
+  1: { key: "cpp",        name: "C++",        runtime: "LLVM clang++ wasm32 (tagged union)" },
+  2: { key: "rust",       name: "Rust",       runtime: "rustc 1.100 wasm32 (enum)" },
+  3: { key: "zig",        name: "Zig",        runtime: "zig 0.17 wasm32 (union(enum))" },
+  4: { key: "swift",      name: "Swift",      runtime: "Embedded Swift 6.4 (enum)" },
+  5: { key: "go",         name: "Go",         runtime: "go 1.27 js/wasm (sealed interface)" },
+  6: { key: "python",     name: "Python",     runtime: "CPython WASM Pyodide (match)" },
+  7: { key: "javascript", name: "JavaScript", runtime: "Browser JS (discriminated union)" },
+  8: { key: "java",       name: "Java",       runtime: "OpenJDK 27 Zero VM (sealed record)" },
 };
 
-// --- Minimal in-memory POSIX FS for Go cmd/compile.wasm + cmd/link.wasm (from go-borrow).
+const YOWASP_CLANG_URL = "https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/bundle.js";
+
+// Tagged union helpers: (tag: 0=Int, 1=Pair, 2=Ratio, pay: BigInt 64-bit)
+const i32 = (x) => Number(BigInt.asIntN(32, BigInt(x)));
+const packPair = (a, b) => BigInt.asIntN(64, (BigInt(a >>> 0) << 32n) | BigInt(b >>> 0));
+const unpackPair = (raw) => {
+  const u = BigInt.asUintN(64, BigInt(raw));
+  return [i32(u >> 32n), i32(u & 0xffffffffn)];
+};
+function formatTagged(tag, pay) {
+  if (tag === 1) { const [a, b] = unpackPair(pay); return `Pair(${a},${b})`; }
+  if (tag === 2) { const [n, d] = unpackPair(pay); return `Ratio(${n}/${d})`; }
+  return `Int(${BigInt(pay)})`;
+}
+function decodeTaggedJs(tag, pay) {
+  if (tag === 1) { const [a, b] = unpackPair(pay); return { tag: "pair", a, b }; }
+  if (tag === 2) { const [num, den] = unpackPair(pay); return { tag: "ratio", num, den }; }
+  return { tag: "int", value: BigInt(pay) };
+}
+function encodeTaggedJs(v) {
+  if (v.tag === "pair") return { tag: 1, pay: packPair(v.a, v.b) };
+  if (v.tag === "ratio") return { tag: 2, pay: packPair(v.num, v.den) };
+  return { tag: 0, pay: BigInt(v.value) };
+}
+
+// --- Minimal in-memory POSIX FS for Go cmd/compile.wasm + cmd/link.wasm
 const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
 const O = { O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536 };
-
-function fsError(code) {
-  const err = new Error(code);
-  err.code = code;
-  return err;
-}
+function fsError(code) { const e = new Error(code); e.code = code; return e; }
 
 class MemFS {
   constructor() {
-    this.constants = O;
-    this.nodes = new Map();
-    this.fds = new Map();
-    this.nextFd = 3;
-    this.nextIno = 1;
-    this.cwd = "/";
-    this.onOutput = () => {};
+    this.constants = O; this.nodes = new Map(); this.fds = new Map();
+    this.nextFd = 3; this.nextIno = 1; this.cwd = "/"; this.onOutput = () => {};
     this.mkdirAll("/");
   }
   resolve(p) {
     const parts = (p.startsWith("/") ? p : `${this.cwd}/${p}`).split("/");
     const out = [];
-    for (const seg of parts) {
-      if (seg === "" || seg === ".") continue;
-      if (seg === "..") out.pop();
-      else out.push(seg);
-    }
+    for (const seg of parts) { if (seg === "" || seg === ".") continue; if (seg === "..") out.pop(); else out.push(seg); }
     return "/" + out.join("/");
   }
-  parent(p) {
-    const i = p.lastIndexOf("/");
-    return i <= 0 ? "/" : p.slice(0, i);
-  }
-  newNode(dir, data) {
-    const now = Date.now();
-    return { dir, data: data || new Uint8Array(0), size: data ? data.length : 0, shared: !!data, ino: this.nextIno++, mtimeMs: now };
-  }
-  mkdirAll(p) {
-    p = this.resolve(p);
-    if (this.nodes.has(p)) return;
-    if (p !== "/") this.mkdirAll(this.parent(p));
-    this.nodes.set(p, this.newNode(true));
-  }
-  writeFile(p, data) {
-    p = this.resolve(p);
-    this.mkdirAll(this.parent(p));
-    this.nodes.set(p, this.newNode(false, data));
-  }
-  readFile(p) {
-    const n = this.nodes.get(this.resolve(p));
-    return n && !n.dir ? n.data.subarray(0, n.size) : null;
-  }
-  removeTree(p) {
-    p = this.resolve(p);
-    for (const k of [...this.nodes.keys()]) {
-      if (k === p || k.startsWith(p + "/")) this.nodes.delete(k);
-    }
-  }
+  parent(p) { const i = p.lastIndexOf("/"); return i <= 0 ? "/" : p.slice(0, i); }
+  newNode(dir, data) { return { dir, data: data || new Uint8Array(0), size: data ? data.length : 0, shared: !!data, ino: this.nextIno++, mtimeMs: Date.now() }; }
+  mkdirAll(p) { p = this.resolve(p); if (this.nodes.has(p)) return; if (p !== "/") this.mkdirAll(this.parent(p)); this.nodes.set(p, this.newNode(true)); }
+  writeFile(p, data) { p = this.resolve(p); this.mkdirAll(this.parent(p)); this.nodes.set(p, this.newNode(false, data)); }
+  readFile(p) { const n = this.nodes.get(this.resolve(p)); return n && !n.dir ? n.data.subarray(0, n.size) : null; }
+  removeTree(p) { p = this.resolve(p); for (const k of [...this.nodes.keys()]) if (k === p || k.startsWith(p + "/")) this.nodes.delete(k); }
   statNode(node) {
     return {
       dev: 1, ino: node.ino, mode: node.dir ? S_IFDIR | 0o755 : S_IFREG | 0o644, nlink: 1,
@@ -96,104 +83,64 @@ class MemFS {
   grow(node, need) {
     if (node.shared || need > node.data.length) {
       const buf = new Uint8Array(Math.max(need, node.shared ? node.size : node.data.length * 2, 1024));
-      buf.set(node.data.subarray(0, node.size));
-      node.data = buf;
-      node.shared = false;
+      buf.set(node.data.subarray(0, node.size)); node.data = buf; node.shared = false;
     }
   }
   open(p, flags, mode, cb) {
-    p = this.resolve(p);
-    let node = this.nodes.get(p);
+    p = this.resolve(p); let node = this.nodes.get(p);
     if (node && flags & O.O_CREAT && flags & O.O_EXCL) return cb(fsError("EEXIST"));
     if (!node) {
       if (!(flags & O.O_CREAT)) return cb(fsError("ENOENT"));
-      const dir = this.nodes.get(this.parent(p));
-      if (!dir || !dir.dir) return cb(fsError("ENOENT"));
-      node = this.newNode(false);
-      this.nodes.set(p, node);
+      const dir = this.nodes.get(this.parent(p)); if (!dir || !dir.dir) return cb(fsError("ENOENT"));
+      node = this.newNode(false); this.nodes.set(p, node);
     }
     if (flags & O.O_DIRECTORY && !node.dir) return cb(fsError("ENOTDIR"));
     if (node.dir && flags & (O.O_WRONLY | O.O_RDWR)) return cb(fsError("EISDIR"));
     if (flags & O.O_TRUNC && !node.dir) { node.size = 0; node.mtimeMs = Date.now(); }
-    const fd = this.nextFd++;
-    this.fds.set(fd, { node, pos: 0, flags });
-    cb(null, fd);
+    const fd = this.nextFd++; this.fds.set(fd, { node, pos: 0, flags }); cb(null, fd);
   }
   close(fd, cb) { if (!this.fds.delete(fd)) return cb(fsError("EBADF")); cb(null); }
-  read(fd, buf, offset, length, position, cb) {
+  read(fd, buf, off, len, pos, cb) {
     if (fd === 0) return cb(null, 0);
-    const f = this.fds.get(fd);
-    if (!f) return cb(fsError("EBADF"));
-    if (f.node.dir) return cb(fsError("EISDIR"));
-    const pos = position == null ? f.pos : position;
-    const n = Math.max(0, Math.min(length, f.node.size - pos));
-    buf.set(f.node.data.subarray(pos, pos + n), offset);
-    if (position == null) f.pos += n;
-    cb(null, n);
+    const f = this.fds.get(fd); if (!f) return cb(fsError("EBADF")); if (f.node.dir) return cb(fsError("EISDIR"));
+    const p = pos == null ? f.pos : pos; const n = Math.max(0, Math.min(len, f.node.size - p));
+    buf.set(f.node.data.subarray(p, p + n), off); if (pos == null) f.pos += n; cb(null, n);
   }
-  writeSync(fd, buf) {
-    if (fd === 1 || fd === 2) { this.onOutput(fd, buf.slice()); return buf.length; }
-    throw fsError("EBADF");
-  }
-  write(fd, buf, offset, length, position, cb) {
-    if (fd === 1 || fd === 2) { this.onOutput(fd, buf.slice(offset, offset + length)); return cb(null, length); }
-    const f = this.fds.get(fd);
-    if (!f) return cb(fsError("EBADF"));
-    const node = f.node;
-    let pos = position == null ? f.pos : position;
-    if (f.flags & O.O_APPEND) pos = node.size;
-    this.grow(node, pos + length);
-    node.data.set(buf.subarray(offset, offset + length), pos);
-    node.size = Math.max(node.size, pos + length);
-    node.mtimeMs = Date.now();
-    if (position == null) f.pos = pos + length;
-    cb(null, length);
+  writeSync(fd, buf) { if (fd === 1 || fd === 2) { this.onOutput(fd, buf.slice()); return buf.length; } throw fsError("EBADF"); }
+  write(fd, buf, off, len, pos, cb) {
+    if (fd === 1 || fd === 2) { this.onOutput(fd, buf.slice(off, off + len)); return cb(null, len); }
+    const f = this.fds.get(fd); if (!f) return cb(fsError("EBADF"));
+    let p = pos == null ? f.pos : pos; if (f.flags & O.O_APPEND) p = f.node.size;
+    this.grow(f.node, p + len); f.node.data.set(buf.subarray(off, off + len), p);
+    f.node.size = Math.max(f.node.size, p + len); f.node.mtimeMs = Date.now();
+    if (pos == null) f.pos = p + len; cb(null, len);
   }
   fstat(fd, cb) { const f = this.fds.get(fd); if (!f) return cb(fsError("EBADF")); cb(null, this.statNode(f.node)); }
   stat(p, cb) { const n = this.nodes.get(this.resolve(p)); if (!n) return cb(fsError("ENOENT")); cb(null, this.statNode(n)); }
   lstat(p, cb) { this.stat(p, cb); }
   readdir(p, cb) {
-    p = this.resolve(p);
-    const n = this.nodes.get(p);
-    if (!n) return cb(fsError("ENOENT"));
-    if (!n.dir) return cb(fsError("ENOTDIR"));
-    const prefix = p === "/" ? "/" : p + "/";
-    const names = [];
-    for (const k of this.nodes.keys()) {
-      if (k !== p && k.startsWith(prefix) && !k.slice(prefix.length).includes("/")) names.push(k.slice(prefix.length));
-    }
+    p = this.resolve(p); const n = this.nodes.get(p); if (!n) return cb(fsError("ENOENT")); if (!n.dir) return cb(fsError("ENOTDIR"));
+    const prefix = p === "/" ? "/" : p + "/"; const names = [];
+    for (const k of this.nodes.keys()) if (k !== p && k.startsWith(prefix) && !k.slice(prefix.length).includes("/")) names.push(k.slice(prefix.length));
     cb(null, names.sort());
   }
   mkdir(p, perm, cb) {
-    p = this.resolve(p);
-    if (this.nodes.has(p)) return cb(fsError("EEXIST"));
-    const dir = this.nodes.get(this.parent(p));
-    if (!dir || !dir.dir) return cb(fsError("ENOENT"));
-    this.nodes.set(p, this.newNode(true));
-    cb(null);
+    p = this.resolve(p); if (this.nodes.has(p)) return cb(fsError("EEXIST"));
+    const d = this.nodes.get(this.parent(p)); if (!d || !d.dir) return cb(fsError("ENOENT"));
+    this.nodes.set(p, this.newNode(true)); cb(null);
   }
   unlink(p, cb) { p = this.resolve(p); const n = this.nodes.get(p); if (!n) return cb(fsError("ENOENT")); if (n.dir) return cb(fsError("EISDIR")); this.nodes.delete(p); cb(null); }
   rmdir(p, cb) { p = this.resolve(p); if (!this.nodes.has(p)) return cb(fsError("ENOENT")); this.nodes.delete(p); cb(null); }
   rename(from, to, cb) {
-    from = this.resolve(from); to = this.resolve(to);
-    if (!this.nodes.has(from)) return cb(fsError("ENOENT"));
-    for (const [k, n] of [...this.nodes]) {
-      if (k === from || k.startsWith(from + "/")) { this.nodes.delete(k); this.nodes.set(to + k.slice(from.length), n); }
-    }
+    from = this.resolve(from); to = this.resolve(to); if (!this.nodes.has(from)) return cb(fsError("ENOENT"));
+    for (const [k, n] of [...this.nodes]) if (k === from || k.startsWith(from + "/")) { this.nodes.delete(k); this.nodes.set(to + k.slice(from.length), n); }
     cb(null);
   }
   ftruncate(fd, len, cb) { const f = this.fds.get(fd); if (!f) return cb(fsError("EBADF")); this.grow(f.node, len); f.node.size = len; cb(null); }
   truncate(p, len, cb) { const n = this.nodes.get(this.resolve(p)); if (!n) return cb(fsError("ENOENT")); this.grow(n, len); n.size = len; cb(null); }
-  fsync(fd, cb) { cb(null); }
-  chmod(p, m, cb) { cb(null); }
-  fchmod(fd, m, cb) { cb(null); }
-  chown(p, u, g, cb) { cb(null); }
-  fchown(fd, u, g, cb) { cb(null); }
-  lchown(p, u, g, cb) { cb(null); }
-  utimes(p, a, m, cb) { cb(null); }
-  link(p, l, cb) { cb(fsError("EPERM")); }
-  symlink(p, l, cb) { cb(fsError("EPERM")); }
-  readlink(p, cb) { cb(fsError("EINVAL")); }
+  fsync(fd, cb) { cb(null); } chmod(p, m, cb) { cb(null); } fchmod(fd, m, cb) { cb(null); }
+  chown(p, u, g, cb) { cb(null); } fchown(fd, u, g, cb) { cb(null); } lchown(p, u, g, cb) { cb(null); }
+  utimes(p, a, m, cb) { cb(null); } link(p, l, cb) { cb(fsError("EPERM")); } symlink(p, l, cb) { cb(fsError("EPERM")); } readlink(p, cb) { cb(fsError("EINVAL")); }
 }
 
 const memfs = new MemFS();
@@ -201,134 +148,150 @@ if (typeof globalThis.fs === "undefined") {
   globalThis.fs = memfs;
   globalThis.process = {
     getuid: () => 0, getgid: () => 0, geteuid: () => 0, getegid: () => 0, getgroups: () => [0],
-    pid: 1, ppid: 0, umask: () => 0o022,
-    cwd: () => memfs.cwd,
-    chdir: (dir) => { memfs.cwd = memfs.resolve(dir); },
+    pid: 1, ppid: 0, umask: () => 0o022, cwd: () => memfs.cwd, chdir: (d) => { memfs.cwd = memfs.resolve(d); },
   };
   globalThis.path = { resolve: (...segs) => memfs.resolve(segs.join("/")) };
 }
 
-// --- Active chain call-stack state (synchronous across all 9 runtimes!)
+// --- SharedArrayBuffer synchronous bridge to real OpenJDK 27 (jvm_worker.js)
+let jvmPort = null;
+let jvmSabCtrl = null;
+let jvmSabBytes = null;
+
+function waitForJvmSignal() {
+  if (!jvmSabCtrl || !jvmSabBytes) {
+    throw new Error("OpenJDK 27 JVM bridge requires SharedArrayBuffer (reload page once for service worker isolation)");
+  }
+  Atomics.wait(jvmSabCtrl, 0, 0);
+  const state = Atomics.load(jvmSabCtrl, 0);
+  const len = Atomics.load(jvmSabCtrl, 1);
+  const text = new TextDecoder().decode(jvmSabBytes.slice(0, len));
+  Atomics.store(jvmSabCtrl, 0, 0);
+  return { state, payload: JSON.parse(text) };
+}
+
+function runJvmHopSync(bTag, bPay) {
+  Atomics.store(jvmSabCtrl, 0, 0);
+  jvmPort.postMessage({ type: "hop", tag: bTag, pay: bPay.toString() });
+
+  const ev1 = waitForJvmSignal();
+  if (ev1.state === 3) throw new Error(ev1.payload.error || "OpenJDK error");
+  if (ev1.state !== 1) throw new Error(`Unexpected JVM state ${ev1.state}`);
+
+  const aTag = ev1.payload.aTag;
+  const aPay = BigInt(ev1.payload.aPay);
+  const rtLabel = `${ev1.payload.version} HotSpot Zero (sealed record)`;
+  hostEnter(8, bTag, bPay, aTag, aPay, rtLabel);
+
+  const res = hostNext(aTag, aPay);
+
+  Atomics.store(jvmSabCtrl, 0, 0);
+  jvmPort.postMessage({ type: "res", tag: res.tag, pay: res.pay.toString() });
+
+  const ev2 = waitForJvmSignal();
+  if (ev2.state === 3) throw new Error(ev2.payload.error || "OpenJDK error");
+  if (ev2.state !== 2) throw new Error(`Unexpected JVM state ${ev2.state}`);
+
+  const fTag = ev2.payload.fTag;
+  const fPay = BigInt(ev2.payload.fPay);
+  hostExit(8, fTag, fPay, rtLabel);
+  return { tag: fTag, pay: fPay };
+}
+
+// --- Active chain call-stack state (synchronous tagged-union stack across all 9 runtimes!)
 let activeRun = null;
 
-function hostEnter(langId, beforeBig, afterBig, extraRuntime) {
+function hostEnter(langId, bTag, bPay, aTag, aPay, extraRuntime) {
   if (!activeRun) return;
   const meta = LANG_META[langId];
   const rt = extraRuntime || activeRun.runtimeOverrides[langId] || meta.runtime;
+  const before = formatTagged(bTag, bPay);
+  const after = formatTagged(aTag, aPay);
   const ev = {
-    kind: "enter",
-    langId,
-    lang: meta.name,
-    key: meta.key,
-    runtime: rt,
-    depth: activeRun.depth,
-    step: activeRun.step,
-    before: beforeBig.toString(),
-    after: afterBig.toString(),
+    kind: "enter", langId, lang: meta.name, key: meta.key, runtime: rt,
+    depth: activeRun.depth, step: activeRun.step, before, after,
   };
   activeRun.events.push(ev);
-  activeRun.lines.push(
-    `[depth=${ev.depth} step=${ev.step}] ENTER ${meta.name} (${rt}): ${ev.before} -> ${ev.after}`
-  );
+  activeRun.lines.push(`[depth=${ev.depth} step=${ev.step}] ENTER ${meta.name} (${rt}): ${before} -> ${after}`);
 }
 
-function hostExit(langId, finalBig, extraRuntime) {
+function hostExit(langId, fTag, fPay, extraRuntime) {
   if (!activeRun) return;
   const meta = LANG_META[langId];
   const rt = extraRuntime || activeRun.runtimeOverrides[langId] || meta.runtime;
+  const value = formatTagged(fTag, fPay);
   const ev = {
-    kind: "exit",
-    langId,
-    lang: meta.name,
-    key: meta.key,
-    runtime: rt,
-    depth: activeRun.depth,
-    step: activeRun.step,
-    value: finalBig.toString(),
+    kind: "exit", langId, lang: meta.name, key: meta.key, runtime: rt,
+    depth: activeRun.depth, step: activeRun.step, value,
   };
   activeRun.events.push(ev);
-  activeRun.lines.push(
-    `[depth=${ev.depth} step=${ev.step}] EXIT  ${meta.name} (${rt}): value=${ev.value}`
-  );
+  activeRun.lines.push(`[depth=${ev.depth} step=${ev.step}] EXIT  ${meta.name} (${rt}): ${value}`);
 }
 
-function dispatchCurrent(valBig) {
+function dispatchCurrent(tag, pay) {
   const run = activeRun;
-  if (!run || run.step >= run.chain.length) return valBig;
+  if (!run || run.step >= run.chain.length) return { tag, pay };
 
   const langId = run.chain[run.step];
   run.depth++;
   if (run.depth > run.maxDepth) run.maxDepth = run.depth;
 
-  let out = valBig;
   try {
+    let outPay;
     switch (langId) {
-      case 0: // C (WASM)
-        out = run.cHop(valBig);
-        break;
-      case 1: // C++ (WASM)
-        out = coreModules.cpp.exports.cpp_hop(valBig);
-        break;
-      case 2: // Rust (WASM)
-        out = coreModules.rust.exports.rust_hop(valBig);
-        break;
-      case 3: // Zig (WASM)
-        out = coreModules.zig.exports.zig_hop(valBig);
-        break;
-      case 4: // Swift (Embedded Swift WASM)
-        out = coreModules.swift.exports.swift_hop(valBig);
-        break;
-      case 5: { // Go (js/wasm)
-        const resStr = globalThis.polyglotGoHop(valBig.toString());
-        out = BigInt(resStr);
-        break;
+      case 0: outPay = run.cHop(tag, pay); return { tag: run.retTag, pay: outPay };
+      case 1: outPay = run.cppHop(tag, pay); return { tag: run.retTag, pay: outPay };
+      case 2: outPay = coreModules.rust.exports.rust_hop(tag, pay); return { tag: run.retTag, pay: outPay };
+      case 3: outPay = coreModules.zig.exports.zig_hop(tag, pay); return { tag: run.retTag, pay: outPay };
+      case 4: outPay = coreModules.swift.exports.swift_hop(tag, pay); return { tag: run.retTag, pay: outPay };
+      case 5: {
+        const obj = globalThis.polyglotGoHop(tag, pay.toString());
+        return { tag: Number(obj.tag), pay: BigInt(obj.pay) };
       }
-      case 6: { // Python (CPython WASM / Pyodide)
-        const resStr = run.pyHop(valBig.toString());
-        out = BigInt(resStr);
-        break;
+      case 6: {
+        const res = run.pyHop(tag, pay.toString());
+        return { tag: Number(res.get(0)), pay: BigInt(res.get(1)) };
       }
-      case 7: { // JavaScript (Browser JS)
-        out = run.jsHop(valBig);
-        break;
-      }
-      case 8: { // Java (OpenJDK 21 .class on minijvm.wasm)
-        out = coreModules.minijvm.exports.java_hop(valBig);
-        run.javaInsns = coreModules.minijvm.exports.last_insn_count();
-        break;
-      }
-      default:
-        throw new Error(`Unknown langId ${langId}`);
+      case 7: return run.jsHop(tag, pay);
+      case 8: return runJvmHopSync(tag, pay);
+      default: throw new Error(`Unknown langId ${langId}`);
     }
   } finally {
     run.depth--;
   }
-  return out;
 }
 
-function hostNext(valBig) {
+function hostNext(tag, pay) {
   const run = activeRun;
-  if (!run || run.step + 1 >= run.chain.length) return valBig;
+  if (!run || run.step + 1 >= run.chain.length) return { tag, pay };
   run.step++;
   try {
-    return dispatchCurrent(valBig);
+    return dispatchCurrent(tag, pay);
   } finally {
     run.step--;
   }
 }
 
-// Exposed on globalThis so Go (syscall/js) and Pyodide (js module) can call synchronously!
-globalThis.wasmEnterStr = (langId, beforeStr, afterStr) =>
-  hostEnter(Number(langId), BigInt(beforeStr), BigInt(afterStr));
-globalThis.wasmNextStr = (valStr) => hostNext(BigInt(valStr)).toString();
-globalThis.wasmExitStr = (langId, finalStr) =>
-  hostExit(Number(langId), BigInt(finalStr));
+globalThis.wasmEnterTagged = (langId, bTag, bPayStr, aTag, aPayStr) =>
+  hostEnter(Number(langId), Number(bTag), BigInt(bPayStr), Number(aTag), BigInt(aPayStr));
+globalThis.wasmNextTagged = (tag, payStr) => {
+  const r = hostNext(Number(tag), BigInt(payStr));
+  return { tag: r.tag, pay: r.pay.toString() };
+};
+globalThis.wasmExitTagged = (langId, fTag, fPayStr) =>
+  hostExit(Number(langId), Number(fTag), BigInt(fPayStr));
 
 const wasmEnvImports = {
   env: {
-    wasm_enter: (langId, before, after) => hostEnter(langId, before, after),
-    wasm_next: (val) => hostNext(val),
-    wasm_exit: (langId, finalVal) => hostExit(langId, finalVal),
+    wasm_enter: (langId, bTag, bPay, aTag, aPay) => hostEnter(langId, bTag, bPay, aTag, aPay),
+    wasm_next: (tag, pay) => {
+      const r = hostNext(tag, pay);
+      activeRun.lastResTag = r.tag;
+      return r.pay;
+    },
+    wasm_res_tag: () => activeRun.lastResTag,
+    wasm_set_ret_tag: (tag) => { activeRun.retTag = tag; },
+    wasm_exit: (langId, fTag, fPay) => hostExit(langId, fTag, fPay),
   },
 };
 
@@ -338,12 +301,8 @@ let sizesCache = null;
 
 async function getSizes() {
   if (!sizesCache) {
-    try {
-      const r = await fetch(new URL("sizes.json", baseUrl));
-      sizesCache = r.ok ? await r.json() : {};
-    } catch {
-      sizesCache = {};
-    }
+    try { const r = await fetch(new URL("sizes.json", baseUrl)); sizesCache = r.ok ? await r.json() : {}; }
+    catch { sizesCache = {}; }
   }
   return sizesCache;
 }
@@ -351,23 +310,16 @@ async function getSizes() {
 async function fetchBytes(url, onChunk) {
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${url}`);
-  if (!resp.body) {
-    const b = new Uint8Array(await resp.arrayBuffer());
-    if (onChunk) onChunk(b.length);
-    return b;
-  }
+  if (!resp.body) { const b = new Uint8Array(await resp.arrayBuffer()); if (onChunk) onChunk(b.length); return b; }
   const reader = resp.body.getReader();
-  const chunks = [];
-  let total = 0;
+  const chunks = []; let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
-    total += value.length;
+    chunks.push(value); total += value.length;
     if (onChunk) onChunk(value.length);
   }
-  const out = new Uint8Array(total);
-  let off = 0;
+  const out = new Uint8Array(total); let off = 0;
   for (const c of chunks) { out.set(c, off); off += c.length; }
   return out;
 }
@@ -375,96 +327,109 @@ async function fetchBytes(url, onChunk) {
 async function fetchGz(url, onChunk) {
   const raw = await fetchBytes(url, onChunk);
   if (raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b) {
-    const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
   }
   return raw;
 }
 
-// --- Core WASM modules (C, C++, Rust, Zig, Swift, MiniJVM + .class, C2WASM)
+// --- Bazel freestanding WASM modules
 let coreModules = null;
 
 async function ensureCoreModules(emit) {
   if (coreModules) return coreModules;
-  emit({ type: "status", text: "Loading Bazel WASM modules (C, C++, Rust, Zig, Swift, Java MiniJVM, C2WASM)…", progress: -1 });
-  const [cB, cppB, rustB, zigB, swiftB, jvmB, classB, c2wB] = await Promise.all([
+  emit({ type: "status", text: "Loading Bazel WASM modules (C, C++, Rust, Zig, Swift)…", progress: -1 });
+  const [cB, cppB, rustB, zigB, swiftB] = await Promise.all([
     fetchBytes(new URL("c_hop.wasm", baseUrl)),
     fetchBytes(new URL("cpp_hop.wasm", baseUrl)),
     fetchBytes(new URL("rust_hop.wasm", baseUrl)),
     fetchBytes(new URL("zig_hop.wasm", baseUrl)),
     fetchBytes(new URL("swift_hop.wasm", baseUrl)),
-    fetchBytes(new URL("minijvm.wasm", baseUrl)),
-    fetchBytes(new URL("PolyglotHopWasm.class", baseUrl)),
-    fetchBytes(new URL("c2wasm.wasm", baseUrl)),
   ]);
-
-  const [cInst, cppInst, rustInst, zigInst, swiftInst, jvmInst, c2wInst] = await Promise.all([
+  const [cInst, cppInst, rustInst, zigInst, swiftInst] = await Promise.all([
     WebAssembly.instantiate(cB, wasmEnvImports).then((r) => r.instance),
     WebAssembly.instantiate(cppB, wasmEnvImports).then((r) => r.instance),
     WebAssembly.instantiate(rustB, wasmEnvImports).then((r) => r.instance),
     WebAssembly.instantiate(zigB, wasmEnvImports).then((r) => r.instance),
     WebAssembly.instantiate(swiftB, wasmEnvImports).then((r) => r.instance),
-    WebAssembly.instantiate(jvmB, wasmEnvImports).then((r) => r.instance),
-    WebAssembly.instantiate(c2wB, {}).then((r) => r.instance),
   ]);
-
-  // Load real OpenJDK 21 PolyglotHopWasm.class bytecode into minijvm.wasm!
-  const ptr = jvmInst.exports.alloc_class_buf(classB.length);
-  new Uint8Array(jvmInst.exports.memory.buffer, ptr, classB.length).set(classB);
-  const classMajor = jvmInst.exports.load_class(classB.length);
-  if (classMajor < 0) {
-    throw new Error(`minijvm.wasm failed to parse PolyglotHopWasm.class (code ${classMajor})`);
-  }
-
-  coreModules = {
-    c: cInst,
-    cpp: cppInst,
-    rust: rustInst,
-    zig: zigInst,
-    swift: swiftInst,
-    minijvm: jvmInst,
-    c2wasm: c2wInst,
-    javaClassMajor: classMajor,
-  };
+  coreModules = { c: cInst, cpp: cppInst, rust: rustInst, zig: zigInst, swift: swiftInst };
   return coreModules;
 }
 
-// --- Live C compilation via c2wasm.wasm
-let cachedCSrc = null;
-let cachedCInst = null;
+// --- Real LLVM 22 Clang / Clang++ / wasm-ld in WebAssembly (@yowasp/clang)
+let yowaspClang = null;
+const clangCache = new Map();
 
-async function compileCSource(src) {
-  if (cachedCSrc === src && cachedCInst) return cachedCInst;
-  const enc = new TextEncoder().encode(src);
-  const c2w = coreModules.c2wasm.exports;
-  const ptr = c2w.alloc_src(enc.length);
-  new Uint8Array(c2w.memory.buffer, ptr, enc.length).set(enc);
-  const outLen = c2w.compile(enc.length);
-  if (outLen < 0) {
-    const ePtr = c2w.err_ptr();
-    const eLen = c2w.err_len();
-    const errText = new TextDecoder().decode(new Uint8Array(c2w.memory.buffer, ePtr, eLen));
-    throw new Error(`C compile error: ${errText}`);
-  }
-  const oPtr = c2w.out_ptr();
-  const wasmBytes = new Uint8Array(c2w.memory.buffer, oPtr, outLen).slice();
-  const { instance } = await WebAssembly.instantiate(wasmBytes, wasmEnvImports);
-  cachedCSrc = src;
-  cachedCInst = instance;
-  return instance;
+async function ensureYowaspClang(emit) {
+  if (yowaspClang) return yowaspClang;
+  emit({ type: "status", text: "Loading real LLVM 22 Clang + LLD WebAssembly toolchain (@yowasp/clang)…", progress: -1 });
+  yowaspClang = await import(YOWASP_CLANG_URL);
+  return yowaspClang;
 }
 
-// --- Go WASM runtime + live in-browser Go compiler (cmd/compile.wasm + cmd/link.wasm)
+async function compileWithRealClang(lang, src, emit) {
+  const cacheKey = `${lang}:${src}`;
+  if (clangCache.has(cacheKey)) return { instance: clangCache.get(cacheKey), ms: 0 };
+
+  const clangPkg = await ensureYowaspClang(emit);
+  const t0 = performance.now();
+  const isCpp = lang === "cpp";
+  const fileName = isCpp ? "hop.cc" : "hop.c";
+  const exportName = isCpp ? "cpp_hop" : "c_hop";
+  const tool = isCpp ? "clang++" : "clang";
+
+  const dec = new TextDecoder();
+  let stderrText = "";
+  const onStderr = (bytes) => { if (bytes) stderrText += dec.decode(bytes, { stream: true }); };
+  const onProgress = ({ doneLength, totalLength }) => {
+    if (totalLength) {
+      emit({
+        type: "status",
+        text: `Downloading real LLVM 22 Clang/LLD · ${(doneLength / 1e6).toFixed(1)} / ${(totalLength / 1e6).toFixed(1)} MB`,
+        progress: Math.min(doneLength / totalLength, 1),
+      });
+    }
+  };
+
+  emit({ type: "status", text: `Compiling ${fileName} with real LLVM 22 ${tool} (WASM)…`, progress: -1 });
+  let objOut;
+  try {
+    objOut = await clangPkg.commands[tool](
+      ["-target", "wasm32-unknown-unknown", "-Os", "-fno-builtin", ...(isCpp ? ["-fno-exceptions", "-fno-rtti"] : []), "-c", fileName, "-o", "hop.o"],
+      { [fileName]: src },
+      { stderr: onStderr, fetchProgress: onProgress }
+    );
+  } catch (err) {
+    stderrText += dec.decode();
+    throw new Error(`${tool} failed:\n${stderrText || err.message}`);
+  }
+
+  emit({ type: "status", text: "Linking with real LLVM 22 wasm-ld (WASM)…", progress: -1 });
+  let wasmOut;
+  try {
+    wasmOut = await clangPkg.commands["wasm-ld"](
+      ["--no-entry", "--allow-undefined", `--export=${exportName}`, "hop.o", "-o", "hop.wasm"],
+      { "hop.o": objOut["hop.o"] },
+      { stderr: onStderr }
+    );
+  } catch (err) {
+    stderrText += dec.decode();
+    throw new Error(`wasm-ld failed:\n${stderrText || err.message}`);
+  }
+
+  const { instance } = await WebAssembly.instantiate(wasmOut["hop.wasm"], wasmEnvImports);
+  clangCache.set(cacheKey, instance);
+  return { instance, ms: Math.round(performance.now() - t0) };
+}
+
+// --- Real Go 1.27 WASM runtime + live cmd/compile.wasm + cmd/link.wasm
 let wasmExecLoaded = false;
 let goDefaultReady = false;
 let goToolchain = null;
 let lastGoSource = null;
 
 function ensureWasmExec() {
-  if (!wasmExecLoaded) {
-    importScripts(new URL("wasm_exec.js", baseUrl).href);
-    wasmExecLoaded = true;
-  }
+  if (!wasmExecLoaded) { importScripts(new URL("wasm_exec.js", baseUrl).href); wasmExecLoaded = true; }
 }
 
 async function startGoHopWasm(wasmBytes) {
@@ -485,13 +450,9 @@ async function ensurePrebuiltGo(emit) {
   let got = 0;
   const bytes = await fetchBytes(new URL("go_hop.wasm", baseUrl), (n) => {
     got += n;
-    emit({
-      type: "status",
-      text: `Loading prebuilt Go WASM hop · ${(got / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB`,
-      progress: total ? Math.min(got / total, 1) : -1,
-    });
+    emit({ type: "status", text: `Loading Go 1.27 WASM module · ${(got / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB`, progress: total ? Math.min(got / total, 1) : -1 });
   });
-  emit({ type: "status", text: "Starting Go WASM runtime…", progress: -1 });
+  emit({ type: "status", text: "Starting Go 1.27 WASM runtime…", progress: -1 });
   await startGoHopWasm(bytes);
   goDefaultReady = true;
   lastGoSource = null;
@@ -503,11 +464,7 @@ function unpackGoPackages(bytes) {
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + hlen)));
   let off = 4 + hlen;
   const packages = [];
-  for (const [pkgPath, size] of header) {
-    memfs.writeFile(`/pkg/${pkgPath}.a`, bytes.subarray(off, off + size));
-    packages.push(pkgPath);
-    off += size;
-  }
+  for (const [pkgPath, size] of header) { memfs.writeFile(`/pkg/${pkgPath}.a`, bytes.subarray(off, off + size)); packages.push(pkgPath); off += size; }
   return packages;
 }
 
@@ -520,17 +477,12 @@ async function ensureGoCompiler(emit) {
   let got = 0;
   const tick = (n) => {
     got += n;
-    emit({
-      type: "status",
-      text: `Downloading Go compiler (WASM, first edit only) · ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`,
-      progress: total ? Math.min(got / total, 1) : -1,
-    });
+    emit({ type: "status", text: `Downloading Go 1.27 compiler (WASM) · ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`, progress: total ? Math.min(got / total, 1) : -1 });
   };
   const [cBytes, lBytes, pBytes] = await Promise.all(files.map((f) => fetchGz(new URL(f, baseUrl), tick)));
-  emit({ type: "status", text: "Preparing Go compiler (cmd/compile + cmd/link)…", progress: -1 });
+  emit({ type: "status", text: "Preparing Go 1.27 compiler (cmd/compile + cmd/link)…", progress: -1 });
   const packages = unpackGoPackages(pBytes);
-  const importcfg = packages.map((p) => `packagefile ${p}=/pkg/${p}.a`).join("\n") + "\n";
-  memfs.writeFile("/pkg/importcfg", new TextEncoder().encode(importcfg));
+  memfs.writeFile("/pkg/importcfg", new TextEncoder().encode(packages.map((p) => `packagefile ${p}=/pkg/${p}.a`).join("\n") + "\n"));
   const [compile, link] = await Promise.all([WebAssembly.compile(cBytes), WebAssembly.compile(lBytes)]);
   goToolchain = { compile, link, packages };
   return goToolchain;
@@ -540,60 +492,44 @@ async function runGoTool(mod, argv) {
   const go = new Go();
   go.argv = argv;
   go.env = { GOOS: "js", GOARCH: "wasm", GOROOT: "/goroot", HOME: "/home", TMPDIR: "/tmp", PWD: memfs.cwd };
-  let exitCode = 0;
-  go.exit = (c) => { exitCode = c; };
-  const dec = new TextDecoder();
-  let text = "";
+  let exitCode = 0; go.exit = (c) => { exitCode = c; };
+  const dec = new TextDecoder(); let text = "";
   memfs.onOutput = (fd, bytes) => { text += dec.decode(bytes, { stream: true }); };
   const inst = await WebAssembly.instantiate(mod, go.importObject);
   await go.run(inst);
-  text += dec.decode();
-  return { exitCode, output: text };
+  return { exitCode, output: text + dec.decode() };
 }
 
 async function compileAndStartGo(src, emit) {
   if (lastGoSource === src && typeof globalThis.polyglotGoHop === "function") return 0;
   const tc = await ensureGoCompiler(emit);
   const t0 = performance.now();
-  memfs.removeTree("/work");
-  memfs.removeTree("/tmp");
-  memfs.mkdirAll("/work");
-  memfs.mkdirAll("/tmp");
-  memfs.mkdirAll("/home");
+  memfs.removeTree("/work"); memfs.removeTree("/tmp");
+  memfs.mkdirAll("/work"); memfs.mkdirAll("/tmp"); memfs.mkdirAll("/home");
   memfs.writeFile("/work/main.go", new TextEncoder().encode(src));
   memfs.cwd = "/work";
 
-  emit({ type: "status", text: "Compiling Go with cmd/compile.wasm…", progress: -1 });
-  let r = await runGoTool(tc.compile, [
-    "compile", "-o", "/work/main.a", "-p", "main", "-complete", "-c=1", "-nolocalimports",
-    "-trimpath", "/work=>", "-importcfg", "/pkg/importcfg", "-pack", "main.go",
-  ]);
-  if (r.exitCode !== 0) {
-    throw new Error(`Go compile failed:\n${r.output}`);
-  }
+  emit({ type: "status", text: "Compiling Go with real cmd/compile.wasm…", progress: -1 });
+  let r = await runGoTool(tc.compile, ["compile", "-o", "/work/main.a", "-p", "main", "-complete", "-c=1", "-nolocalimports", "-trimpath", "/work=>", "-importcfg", "/pkg/importcfg", "-pack", "main.go"]);
+  if (r.exitCode !== 0) throw new Error(`Go compile failed:\n${r.output}`);
 
-  emit({ type: "status", text: "Linking Go binary with cmd/link.wasm…", progress: -1 });
-  r = await runGoTool(tc.link, [
-    "link", "-o", "/work/main.wasm", "-importcfg", "/pkg/importcfg", "-buildmode=exe", "-s", "-w", "/work/main.a",
-  ]);
-  if (r.exitCode !== 0) {
-    throw new Error(`Go link failed:\n${r.output}`);
-  }
+  emit({ type: "status", text: "Linking Go binary with real cmd/link.wasm…", progress: -1 });
+  r = await runGoTool(tc.link, ["link", "-o", "/work/main.wasm", "-importcfg", "/pkg/importcfg", "-buildmode=exe", "-s", "-w", "/work/main.a"]);
+  if (r.exitCode !== 0) throw new Error(`Go link failed:\n${r.output}`);
 
   const wasmBytes = memfs.readFile("/work/main.wasm").slice();
-  memfs.removeTree("/work/main.a");
-  memfs.removeTree("/work/main.wasm");
+  memfs.removeTree("/work/main.a"); memfs.removeTree("/work/main.wasm");
   await startGoHopWasm(wasmBytes);
   lastGoSource = src;
   return Math.round(performance.now() - t0);
 }
 
-// --- Python (CPython WASM via Pyodide)
+// --- Real CPython in WebAssembly (Pyodide) with @dataclass + match
 let pyodideInstance = null;
 
 async function ensurePyodide(emit) {
   if (pyodideInstance) return pyodideInstance;
-  emit({ type: "status", text: "Loading CPython WebAssembly runtime (Pyodide, first Python run only)…", progress: -1 });
+  emit({ type: "status", text: "Loading real CPython WebAssembly runtime (Pyodide)…", progress: -1 });
   importScripts("https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js");
   pyodideInstance = await loadPyodide({ indexURL: "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/" });
   return pyodideInstance;
@@ -603,15 +539,61 @@ async function preparePythonHop(pySrc, emit) {
   const pyodide = await ensurePyodide(emit);
   const wrapper = `
 import js
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class IntVal:
+    value: int
+
+@dataclass(frozen=True)
+class PairVal:
+    a: int
+    b: int
+
+@dataclass(frozen=True)
+class RatioVal:
+    num: int
+    den: int
+
 ${pySrc}
 
-def _polyglot_py_hop(val_str):
-    before = int(val_str)
-    after = int(transform(before))
-    js.wasmEnterStr(6, str(before), str(after))
-    res_str = str(js.wasmNextStr(str(after)))
-    js.wasmExitStr(6, res_str)
-    return res_str
+def _i32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    return x - 0x100000000 if x & 0x80000000 else x
+
+def _pack(a: int, b: int) -> int:
+    u = ((a & 0xFFFFFFFF) << 32) | (b & 0xFFFFFFFF)
+    return u - 0x10000000000000000 if u & 0x8000000000000000 else u
+
+def _unpack(raw: int):
+    u = raw & 0xFFFFFFFFFFFFFFFF
+    return _i32(u >> 32), _i32(u & 0xFFFFFFFF)
+
+def _decode(tag: int, pay: int):
+    if tag == 1:
+        a, b = _unpack(pay)
+        return PairVal(a, b)
+    if tag == 2:
+        n, d = _unpack(pay)
+        return RatioVal(n, d)
+    return IntVal(pay)
+
+def _encode(v):
+    match v:
+        case IntVal(x): return 0, int(x)
+        case PairVal(a, b): return 1, _pack(int(a), int(b))
+        case RatioVal(n, d): return 2, _pack(int(n), int(d))
+
+def _polyglot_py_hop(b_tag, b_pay_str):
+    before = _decode(int(b_tag), int(b_pay_str))
+    after = transform(before)
+    a_tag, a_pay = _encode(after)
+    js.wasmEnterTagged(6, int(b_tag), str(b_pay_str), a_tag, str(a_pay))
+    res = js.wasmNextTagged(a_tag, str(a_pay))
+    r_tag = int(res.tag)
+    r_pay_str = str(res.pay)
+    js.wasmExitTagged(6, r_tag, r_pay_str)
+    return [r_tag, r_pay_str]
 `;
   pyodide.runPython(wrapper);
   return pyodide.globals.get("_polyglot_py_hop");
@@ -620,50 +602,61 @@ def _polyglot_py_hop(val_str):
 function prepareJsHop(jsSrc) {
   const factory = new Function(`
     ${jsSrc}
-    return function(before) {
-      const after = BigInt(transform(before));
-      return after;
-    };
+    return transform;
   `);
   const transformFn = factory();
-  return (beforeBig) => {
-    const afterBig = transformFn(beforeBig);
-    hostEnter(7, beforeBig, afterBig);
-    const result = hostNext(afterBig);
-    hostExit(7, result);
-    return result;
+  return (bTag, bPay) => {
+    const before = decodeTaggedJs(bTag, bPay);
+    const after = transformFn(before);
+    const { tag: aTag, pay: aPay } = encodeTaggedJs(after);
+    hostEnter(7, bTag, bPay, aTag, aPay);
+    const res = hostNext(aTag, aPay);
+    hostExit(7, res.tag, res.pay);
+    return res;
   };
 }
 
-// --- Message handler
 self.onmessage = async (e) => {
-  const { type, id, chain, initialValue, sources, modified } = e.data;
-  if (type !== "run") return;
+  const msg = e.data;
+  if (msg.type === "attach_jvm") {
+    jvmPort = msg.port;
+    jvmSabCtrl = new Int32Array(msg.sab, 0, 4);
+    jvmSabBytes = new Uint8Array(msg.sab, 16);
+    self.postMessage({ type: "jvm_attached" });
+    return;
+  }
+  if (msg.type !== "run") return;
 
-  const emit = (msg) => self.postMessage({ ...msg, id });
+  const { id, chain, initialValue, sources, modified } = msg;
+  const emit = (m) => self.postMessage({ ...m, id });
   try {
     let buildMs = 0;
     await ensureCoreModules(emit);
 
     const hasC = chain.includes(0);
+    const hasCpp = chain.includes(1);
     const hasGo = chain.includes(5);
     const hasPy = chain.includes(6);
     const hasJs = chain.includes(7);
 
     const runtimeOverrides = {};
 
-    // 1. C: use Bazel @llvm c_hop.wasm if unmodified, or compile live via c2wasm.wasm!
     let cHop = coreModules.c.exports.c_hop;
     if (hasC && modified.c) {
-      emit({ type: "status", text: "Compiling C -> WebAssembly with c2wasm.wasm…", progress: -1 });
-      const t0 = performance.now();
-      const inst = await compileCSource(sources.c);
-      buildMs += Math.round(performance.now() - t0);
-      cHop = inst.exports.c_hop;
-      runtimeOverrides[0] = "Live C -> WASM (c2wasm.wasm)";
+      const { instance, ms } = await compileWithRealClang("c", sources.c, emit);
+      buildMs += ms;
+      cHop = instance.exports.c_hop;
+      runtimeOverrides[0] = "Live LLVM 22 clang + wasm-ld";
     }
 
-    // 2. Go: use prebuilt go_hop.wasm if unmodified, or compile live with cmd/compile.wasm + cmd/link.wasm!
+    let cppHop = coreModules.cpp.exports.cpp_hop;
+    if (hasCpp && modified.cpp) {
+      const { instance, ms } = await compileWithRealClang("cpp", sources.cpp, emit);
+      buildMs += ms;
+      cppHop = instance.exports.cpp_hop;
+      runtimeOverrides[1] = "Live LLVM 22 clang++ + wasm-ld";
+    }
+
     if (hasGo) {
       if (modified.go) {
         buildMs += await compileAndStartGo(sources.go, emit);
@@ -673,48 +666,31 @@ self.onmessage = async (e) => {
       }
     }
 
-    // 3. Python: run user Python live in Pyodide (CPython WASM)
     let pyHop = null;
-    if (hasPy) {
-      pyHop = await preparePythonHop(sources.python, emit);
-    }
+    if (hasPy) pyHop = await preparePythonHop(sources.python, emit);
 
-    // 4. JavaScript: run user JS live in Worker
     let jsHop = null;
-    if (hasJs) {
-      jsHop = prepareJsHop(sources.javascript);
-    }
+    if (hasJs) jsHop = prepareJsHop(sources.javascript);
 
-    emit({ type: "status", text: `Executing ${chain.length}-hop polyglot FFI chain…`, progress: -1 });
+    emit({ type: "status", text: `Executing ${chain.length}-hop tagged-union FFI chain…`, progress: -1 });
 
     activeRun = {
-      chain,
-      step: 0,
-      depth: 0,
-      maxDepth: 0,
-      events: [],
-      lines: [],
-      cHop,
-      pyHop,
-      jsHop,
-      javaInsns: 0,
-      runtimeOverrides,
+      chain, step: 0, depth: 0, maxDepth: 0, lastResTag: 0, retTag: 0,
+      events: [], lines: [], cHop, cppHop, pyHop, jsHop, runtimeOverrides,
     };
 
     const t0 = performance.now();
-    const finalVal = dispatchCurrent(BigInt(initialValue));
+    const finalRes = dispatchCurrent(0, BigInt(initialValue));
     const runMs = +(performance.now() - t0).toFixed(2);
     const snapshot = activeRun;
     activeRun = null;
 
     emit({
       type: "done",
-      finalValue: finalVal.toString(),
+      finalValue: formatTagged(finalRes.tag, finalRes.pay),
       maxDepth: snapshot.maxDepth,
       events: snapshot.events,
       trace: snapshot.lines.join("\n"),
-      javaInsns: snapshot.javaInsns,
-      javaClassMajor: coreModules.javaClassMajor,
       buildMs,
       runMs,
     });

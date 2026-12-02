@@ -60,10 +60,6 @@ napi_value SetJsHandler(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc < 1) {
-        napi_throw_type_error(env, nullptr, "Expected callback function");
-        return nullptr;
-    }
     if (g_js_handler_ref) {
         napi_delete_reference(env, g_js_handler_ref);
         g_js_handler_ref = nullptr;
@@ -92,23 +88,34 @@ napi_value CtxDepth(napi_env env, napi_callback_info info) {
     return out;
 }
 
-napi_value CtxGetValue(napi_env env, napi_callback_info info) {
+napi_value CtxGetTag(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     napi_value out = nullptr;
-    napi_create_bigint_int64(env, polyglot_ctx_get_value(unwrap_ctx(env, args[0])), &out);
+    napi_create_uint32(env, polyglot_ctx_get_tag(unwrap_ctx(env, args[0])), &out);
     return out;
 }
 
-napi_value CtxSetValue(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2];
+napi_value CtxGetPayload(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    int64_t v = 0;
+    napi_value out = nullptr;
+    napi_create_bigint_int64(env, polyglot_ctx_get_raw_payload(unwrap_ctx(env, args[0])), &out);
+    return out;
+}
+
+napi_value CtxSetTagged(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    uint32_t tag = 0;
+    int64_t payload = 0;
     bool lossless = false;
-    napi_get_value_bigint_int64(env, args[1], &v, &lossless);
-    polyglot_ctx_set_value(unwrap_ctx(env, args[0]), v);
+    napi_get_value_uint32(env, args[1], &tag);
+    napi_get_value_bigint_int64(env, args[2], &payload, &lossless);
+    polyglot_ctx_set_tagged(unwrap_ctx(env, args[0]), tag, payload);
     return nullptr;
 }
 
@@ -128,20 +135,15 @@ napi_value CtxNext(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    int32_t rc = polyglot_next(unwrap_ctx(env, args[0]));
     napi_value out = nullptr;
-    napi_create_int32(env, rc, &out);
+    napi_create_int32(env, polyglot_next(unwrap_ctx(env, args[0])), &out);
     return out;
 }
 
 napi_value RunChain(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2];
+    size_t argc = 3;
+    napi_value args[3];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc < 2) {
-        napi_throw_type_error(env, nullptr, "Expected (langIdsArray, initialValueBigInt)");
-        return nullptr;
-    }
 
     uint32_t len = 0;
     napi_get_array_length(env, args[0], &len);
@@ -152,21 +154,26 @@ napi_value RunChain(napi_env env, napi_callback_info info) {
         napi_get_value_int32(env, elem, &chain[i]);
     }
 
-    int64_t init_val = 0;
+    uint32_t init_tag = 0;
+    int64_t init_payload = 0;
     bool lossless = false;
-    napi_get_value_bigint_int64(env, args[1], &init_val, &lossless);
+    napi_get_value_uint32(env, args[1], &init_tag);
+    napi_get_value_bigint_int64(env, args[2], &init_payload, &lossless);
 
     std::vector<char> trace_buf(65536, '\0');
     char err_buf[512] = {0};
-    int64_t out_val = 0;
+    uint32_t out_tag = 0;
+    int64_t out_payload = 0;
     int32_t max_depth = 0;
 
     g_env = env;
     int32_t rc = polyglot_run_chain(
         chain.data(),
         static_cast<int32_t>(chain.size()),
-        init_val,
-        &out_val,
+        init_tag,
+        init_payload,
+        &out_tag,
+        &out_payload,
         &max_depth,
         trace_buf.data(),
         static_cast<int32_t>(trace_buf.size()),
@@ -176,19 +183,17 @@ napi_value RunChain(napi_env env, napi_callback_info info) {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
 
-    napi_value v_rc = nullptr;
-    napi_value v_val = nullptr;
-    napi_value v_depth = nullptr;
-    napi_value v_trace = nullptr;
-    napi_value v_err = nullptr;
+    napi_value v_rc = nullptr, v_tag = nullptr, v_payload = nullptr, v_depth = nullptr, v_trace = nullptr, v_err = nullptr;
     napi_create_int32(env, rc, &v_rc);
-    napi_create_bigint_int64(env, out_val, &v_val);
+    napi_create_uint32(env, out_tag, &v_tag);
+    napi_create_bigint_int64(env, out_payload, &v_payload);
     napi_create_int32(env, max_depth, &v_depth);
     napi_create_string_utf8(env, trace_buf.data(), NAPI_AUTO_LENGTH, &v_trace);
     napi_create_string_utf8(env, err_buf, NAPI_AUTO_LENGTH, &v_err);
 
     napi_set_named_property(env, obj, "code", v_rc);
-    napi_set_named_property(env, obj, "value", v_val);
+    napi_set_named_property(env, obj, "tag", v_tag);
+    napi_set_named_property(env, obj, "payload", v_payload);
     napi_set_named_property(env, obj, "maxDepth", v_depth);
     napi_set_named_property(env, obj, "trace", v_trace);
     napi_set_named_property(env, obj, "error", v_err);
@@ -200,8 +205,9 @@ napi_value Init(napi_env env, napi_value exports) {
         {"setJsHandler", nullptr, SetJsHandler, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"ctxStep", nullptr, CtxStep, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"ctxDepth", nullptr, CtxDepth, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"ctxGetValue", nullptr, CtxGetValue, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"ctxSetValue", nullptr, CtxSetValue, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ctxGetTag", nullptr, CtxGetTag, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ctxGetPayload", nullptr, CtxGetPayload, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ctxSetTagged", nullptr, CtxSetTagged, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"ctxTrace", nullptr, CtxTrace, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"ctxNext", nullptr, CtxNext, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"runChain", nullptr, RunChain, nullptr, nullptr, nullptr, napi_default, nullptr},

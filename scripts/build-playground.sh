@@ -8,15 +8,15 @@
 #   rust_hop.wasm           Rust hop compiled by hermetic @rules_rust wasm32
 #   zig_hop.wasm            Zig hop compiled by hermetic @rules_zig wasm32
 #   swift_hop.wasm          Swift hop compiled by hermetic swiftc 6.4.2 Embedded WASM
-#   minijvm.wasm            JVM bytecode VM compiled to wasm32 by @rules_rust
-#   PolyglotHopWasm.class   Real OpenJDK 21 javac bytecode executed on minijvm.wasm
-#   c2wasm.wasm             In-browser C-to-WASM compiler compiled by @rules_rust
 #   go_hop.wasm             Prebuilt Go hop (GOOS=js GOARCH=wasm) for instant run
 #   wasm_exec.js            Go WASM runtime glue matching our pinned Go 1.27.1 SDK
 #   compile.wasm.gz         Real Go cmd/compile built for js/wasm
 #   link.wasm.gz            Real Go cmd/link built for js/wasm
 #   gopkg.bin.gz            Precompiled js/wasm Go stdlib packages (incl. syscall/js)
 #   sizes.json              Exact byte sizes for browser download progress bars
+#
+# Real C/C++ compiler (@yowasp/clang LLVM 22), real CPython (Pyodide), and real
+# OpenJDK 27 (uhvesta/browser-jvm) load on demand in the browser.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +30,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   BAZEL_FLAGS+=(--config=no_xcode)
 fi
 
-echo "build-playground: Bazel WASM modules (C, C++, Rust, Zig, Swift, Java, MiniJVM, C2WASM)" >&2
+echo "build-playground: Bazel WASM modules (C, C++, Rust, Zig, Swift)" >&2
 bazel build "${BAZEL_FLAGS[@]}" //wasm:all_wasm_modules
 
 cp -L bazel-bin/wasm/c_hop.wasm "${OUT}/c_hop.wasm"
@@ -38,17 +38,7 @@ cp -L bazel-bin/wasm/cpp_hop.wasm "${OUT}/cpp_hop.wasm"
 cp -L bazel-bin/wasm/rust_hop.wasm "${OUT}/rust_hop.wasm"
 cp -L bazel-bin/wasm/zig_hop.wasm "${OUT}/zig_hop.wasm"
 cp -L bazel-bin/wasm/swift_hop.wasm "${OUT}/swift_hop.wasm"
-cp -L bazel-bin/wasm/minijvm.wasm "${OUT}/minijvm.wasm"
-cp -L bazel-bin/wasm/c2wasm.wasm "${OUT}/c2wasm.wasm"
 chmod 644 "${OUT}"/*.wasm
-
-# Extract PolyglotHopWasm.class from the Bazel-built OpenJDK 21 JAR using hermetic Python.
-python3 - "bazel-bin/wasm/java/libpolyglot_hop_wasm_jar.jar" "${OUT}/PolyglotHopWasm.class" <<'EOF'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as z:
-    with open(sys.argv[2], "wb") as f:
-        f.write(z.read("PolyglotHopWasm.class"))
-EOF
 
 # Hermetic Go from Bazel's @rules_go SDK.
 go_cmd() {
@@ -64,7 +54,6 @@ GOROOT_DIR="$(go_cmd env GOROOT)"
 cp "${GOROOT_DIR}/lib/wasm/wasm_exec.js" "${OUT}/wasm_exec.js"
 chmod 644 "${OUT}/wasm_exec.js" "${OUT}/go_hop.wasm"
 
-# Packages user-edited Go code in the playground may import.
 PACKAGES=(
   errors fmt math sort strconv strings syscall/js
 )
@@ -100,9 +89,6 @@ files = [
     "rust_hop.wasm",
     "zig_hop.wasm",
     "swift_hop.wasm",
-    "minijvm.wasm",
-    "c2wasm.wasm",
-    "PolyglotHopWasm.class",
     "go_hop.wasm",
     "compile.wasm.gz",
     "link.wasm.gz",
@@ -114,4 +100,4 @@ with open(os.path.join(out, "sizes.json"), "w") as f:
 EOF
 
 echo "build-playground: done!" >&2
-ls -lh "${OUT}"/*.wasm "${OUT}"/*.gz "${OUT}/PolyglotHopWasm.class" "${OUT}/wasm_exec.js" "${OUT}/sizes.json" >&2
+ls -lh "${OUT}"/*.wasm "${OUT}"/*.gz "${OUT}/wasm_exec.js" "${OUT}/sizes.json" >&2

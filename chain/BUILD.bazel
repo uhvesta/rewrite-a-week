@@ -10,7 +10,6 @@ load("//bazel/toolchains/js:defs.bzl", "js_binary", "node_api_headers")
 
 package(default_visibility = ["//visibility:public"])
 
-# Shared C ABI header visible to every language (including Swift via modulemap).
 cc_library(
     name = "polyglot_abi_hdr",
     hdrs = ["polyglot_abi.h"],
@@ -22,7 +21,7 @@ swift_interop_hint(
     module_name = "PolyglotAbi",
 )
 
-# 1. C hop
+# 1. C hop (tagged union)
 cc_library(
     name = "c_part",
     srcs = ["c_part.c"],
@@ -30,7 +29,7 @@ cc_library(
     alwayslink = True,
 )
 
-# 2. C++ hop (LLVM libc++)
+# 2. C++ hop (std::variant + std::visit)
 cc_library(
     name = "cpp_part",
     srcs = ["cpp_part.cc"],
@@ -38,20 +37,21 @@ cc_library(
     alwayslink = True,
 )
 
-# 3. Rust hop
+# 3. Rust hop (#[repr(C, u32)] enum PolyglotVal)
 rust_static_library(
     name = "rust_part",
     srcs = ["rust_part.rs"],
     crate_root = "rust_part.rs",
 )
 
-# 4. Zig hop
+# 4. Zig hop (union(enum), PIC enabled for shared-lib linking on Linux)
 zig_static_library(
     name = "zig_part",
     main = "zig_part.zig",
+    zigopts = ["-fPIC"],
 )
 
-# 5. Swift hop (compiled by hermetic swift.org 6.4.2, exports @_cdecl("swift_hop"))
+# 5. Swift hop (Swift enum with associated values, @_cdecl("swift_hop"))
 swift_library(
     name = "swift_part",
     srcs = ["swift_part.swift"],
@@ -77,7 +77,7 @@ cc_library(
     ],
 )
 
-# 8. Java hop (OpenJDK 21 JAR + JNI bridge dlopening hermetic libjvm)
+# 8. Java hop (OpenJDK 21 sealed interface + records + pattern switch)
 java_library(
     name = "java_part",
     srcs = ["PolyglotHop.java"],
@@ -92,21 +92,11 @@ cc_library(
     ],
 )
 
-# Core dispatcher combining C, C++, Rust, Zig, Swift, Go, Python, and Java bridges.
-cc_library(
-    name = "dispatcher",
-    srcs = ["dispatcher.c"],
-    deps = [
-        ":c_part",
-        ":cpp_part",
-        ":go_bridge",
-        ":java_bridge",
-        ":polyglot_abi_hdr",
-        ":python_bridge",
-        ":rust_part",
-        ":swift_part",
-        ":zig_part",
-    ],
+# Core dispatcher implemented in Rust (chain/dispatcher.rs), minimizing C glue.
+rust_static_library(
+    name = "dispatcher_rs",
+    srcs = ["dispatcher.rs"],
+    crate_root = "dispatcher.rs",
 )
 
 # 9. JavaScript (Node.js N-API .node native addon) linking all native layers.
@@ -127,13 +117,20 @@ cc_binary(
     }),
     linkshared = True,
     deps = [
-        ":dispatcher",
+        ":c_part",
+        ":cpp_part",
+        ":dispatcher_rs",
+        ":go_bridge",
+        ":java_bridge",
         ":node_api_hdrs",
         ":polyglot_abi_hdr",
+        ":python_bridge",
+        ":rust_part",
+        ":swift_part",
+        ":zig_part",
     ],
 )
 
-# Unified 9-language runner hosted by hermetic Node.js v24.
 js_binary(
     name = "polyglot_chain",
     data = [
