@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rewrite-a-week — Remote Polyglot IDE (9 Hermetic Languages in WASM)</title>
+  <link rel="stylesheet" href="ide.css">
+</head>
+<body>
+  <div id="ide-app" class="ide-shell">
+    <!-- Top Title / Command Bar -->
+    <header class="ide-titlebar">
+      <div class="ide-title-left">
+        <a class="ide-back-docs" href="../" title="Back to documentation">← Docs</a>
+        <span class="ide-brand">
+          <span class="ide-brand-dot"></span>
+          <strong>rewrite-a-week</strong>
+          <span class="ide-brand-sub">Remote Polyglot IDE</span>
+        </span>
+        <div class="ide-templates" role="tablist" aria-label="Workspace focus">
+          <button type="button" class="ide-tpl-btn is-active" data-tpl="fib" title="9-language direct mutual-recursive Fibonacci">
+            Fibonacci Ring
+          </button>
+          <button type="button" class="ide-tpl-btn" data-tpl="wasm" title="Live browser-compiled WebAssembly modules">
+            WASM Live
+          </button>
+          <button type="button" class="ide-tpl-btn" data-tpl="chain" title="9-language tagged-union chain + Rust dispatcher">
+            Tagged-Union Chain
+          </button>
+          <button type="button" class="ide-tpl-btn" data-tpl="all" title="Browse entire Bazel repository">
+            Full Repo
+          </button>
+        </div>
+      </div>
+
+      <div class="ide-title-center">
+        <button type="button" class="ide-quickopen-btn" id="btn-quickopen" title="Quick Open file (Cmd/Ctrl+P)">
+          <span>Search real repo files…</span>
+          <kbd>⌘P</kbd>
+        </button>
+      </div>
+
+      <div class="ide-title-right">
+        <div class="ide-run-group">
+          <label class="ide-n-wrap" title="Fibonacci n (0..50)">
+            <span>c_fib(</span>
+            <input type="number" id="fib-n" value="10" min="0" max="50" aria-label="Fibonacci n">
+            <span>)</span>
+          </label>
+          <button type="button" class="ide-run-btn" id="btn-run" title="Run in real browser WASM toolchains (Cmd/Ctrl+Enter)">
+            ▶ Run
+          </button>
+        </div>
+        <button type="button" class="ide-icon-btn" id="btn-theme" title="Toggle dark/light theme">◐</button>
+        <a class="ide-gh-btn" id="btn-repo-gh" href="https://github.com/uhvesta/rewrite-a-week" target="_blank" rel="noopener">
+          GitHub ↗
+        </a>
+      </div>
+    </header>
+
+    <!-- Main Workbench Body -->
+    <div class="ide-body">
+      <!-- Activity Bar -->
+      <nav class="ide-activity" aria-label="Activity bar">
+        <button type="button" class="ide-act-btn is-active" id="act-explorer" title="Toggle Explorer Sidebar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>
+        </button>
+        <button type="button" class="ide-act-btn" id="act-search" title="Quick Open File (Cmd/Ctrl+P)">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        </button>
+        <button type="button" class="ide-act-btn" id="act-debug" title="Toggle Bottom Debugger & Terminal">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        </button>
+        <span class="ide-act-spacer"></span>
+        <a class="ide-act-btn" href="../playground/" title="Open Classic Docs Playground">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>
+        </a>
+      </nav>
+
+      <!-- Left File Explorer Sidebar -->
+      <aside class="ide-sidebar" id="ide-sidebar" aria-label="Repository Explorer">
+        <div class="ide-side-header">
+          <span class="ide-side-title">EXPLORER · REWRITE-A-WEEK</span>
+          <div class="ide-side-actions">
+            <button type="button" class="ide-tiny-btn" id="btn-collapse-all" title="Collapse all folders">⊟</button>
+            <button type="button" class="ide-tiny-btn" id="btn-expand-all" title="Expand all folders">⊞</button>
+          </div>
+        </div>
+        <div class="ide-filter-box">
+          <input type="text" id="tree-filter" placeholder="Filter files (e.g. bridge, BUILD, swift)…" autocomplete="off">
+        </div>
+        <div class="ide-live-legend">
+          <span class="ide-pill-live">LIVE</span> = edits compile &amp; run in browser WASM
+        </div>
+        <div class="ide-tree" id="ide-tree"></div>
+      </aside>
+
+      <!-- Sidebar Resize Handle -->
+      <div class="ide-vsplit" id="vsplit" title="Drag to resize sidebar"></div>
+
+      <!-- Right: Editor + Resizable Bottom Debugger/Terminal -->
+      <main class="ide-main">
+        <!-- Open File Tabs -->
+        <div class="ide-tabbar" id="ide-tabbar" role="tablist"></div>
+
+        <!-- Breadcrumb + Per-file Actions -->
+        <div class="ide-breadcrumb">
+          <div class="ide-bc-left">
+            <span class="ide-bc-dot" id="bc-dot"></span>
+            <span class="ide-bc-path" id="bc-path">loading workspace…</span>
+            <span class="ide-bc-badge" id="bc-badge"></span>
+          </div>
+          <div class="ide-bc-right">
+            <span class="ide-bc-hint">Click any <span class="ide-hint-u">underlined call</span> to jump across languages</span>
+            <button type="button" class="ide-bc-btn" id="btn-revert" hidden>Revert</button>
+            <a class="ide-bc-btn" id="btn-file-gh" href="https://github.com/uhvesta/rewrite-a-week" target="_blank" rel="noopener">GitHub ↗</a>
+          </div>
+        </div>
+
+        <!-- CodeMirror 6 Editor Container -->
+        <div class="ide-editor-wrap" id="ide-editor"></div>
+
+        <!-- Horizontal Splitter -->
+        <div class="ide-hsplit" id="hsplit" title="Drag to resize bottom panel"></div>
+
+        <!-- Bottom Panel: Call Stack Debugger / Terminal / FFI Ring -->
+        <section class="ide-bottom" id="ide-bottom">
+          <div class="ide-bottom-bar">
+            <div class="ide-btabs">
+              <button type="button" class="ide-btab is-active" data-btab="debugger">Call Stack Debugger</button>
+              <button type="button" class="ide-btab" data-btab="ring">9-Language FFI Ring</button>
+              <button type="button" class="ide-btab" data-btab="terminal">Terminal &amp; Output</button>
+            </div>
+            <div class="ide-bottom-status" id="bottom-status">Ready · Click ▶ Run to execute all 9 real WebAssembly toolchains</div>
+            <div class="ide-bottom-ctrls">
+              <button type="button" class="ide-tiny-btn" id="btn-toggle-bottom" title="Toggle panel size">⇕</button>
+            </div>
+          </div>
+          <div class="ide-progress" id="ide-progress" hidden><div class="ide-progress-fill"></div></div>
+
+          <!-- Panel 1: Interactive Call Stack Debugger -->
+          <div class="ide-bpanel" id="bpanel-debugger">
+            <div class="ide-debugger-empty" id="debugger-empty">
+              <p>Click <strong>▶ Run</strong> in the top bar to execute <code>c_fib(10)</code> live across <strong>C → C++ → JavaScript → Rust → Zig → Swift → Go → Python → Java ↺ C</strong> using real WebAssembly toolchains (LLVM 22 clang/clang++, Go 1.27 compile+link, Pyodide CPython, OpenJDK 27 HotSpot Zero VM, Bazel Rust/Zig/Embedded Swift).</p>
+              <p class="ide-muted">Every file in the Explorer is the real source &amp; FFI glue from <code>uhvesta/rewrite-a-week</code>. Edit any <span class="ide-pill-live">LIVE</span> file in <code>wasm/</code> and click <strong>▶ Run</strong> to recompile it in your browser.</p>
+            </div>
+            <div class="ide-debugger-body" id="debugger-body" hidden>
+              <div class="ide-playbar">
+                <button type="button" class="ide-step-btn" id="step-first" title="First event">⏮</button>
+                <button type="button" class="ide-step-btn" id="step-prev" title="Previous event">◀ Prev</button>
+                <button type="button" class="ide-step-btn" id="step-play" title="Play / Pause">▶ Play</button>
+                <button type="button" class="ide-step-btn" id="step-next" title="Next event">Next ▶</button>
+                <button type="button" class="ide-step-btn" id="step-last" title="Last event">⏭</button>
+                <input type="range" class="ide-scrub" id="step-scrub" min="0" max="0" value="0">
+                <span class="ide-step-label" id="step-label">Event 0 / 0</span>
+                <span class="ide-summary-inline" id="summary-inline"></span>
+              </div>
+              <div class="ide-dbg-grid">
+                <div class="ide-dbg-col">
+                  <div class="ide-col-title">Live Nested Call Stack (click any frame to open its source file)</div>
+                  <div class="ide-nested-stack" id="nested-stack"></div>
+                </div>
+                <div class="ide-dbg-col">
+                  <div class="ide-col-title">Current FFI Transition</div>
+                  <div class="ide-hop-detail" id="hop-detail"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: Visual 9-Language FFI Ring & Bridge Map -->
+          <div class="ide-bpanel" id="bpanel-ring" hidden>
+            <div class="ide-ring-wrap" id="ring-wrap"></div>
+          </div>
+
+          <!-- Panel 3: Integrated Terminal & Raw Trace -->
+          <div class="ide-bpanel ide-terminal" id="bpanel-terminal" hidden>
+            <pre class="ide-term-out" id="term-out">$ bazel test //examples/fib:polyglot_fib_test //chain:polyglot_chain_test
+# Remote Browser IDE connected to real WASM toolchains (LLVM 22, Go 1.27, Pyodide, OpenJDK 27).
+# Click ▶ Run above to compile &amp; execute live in your browser.
+</pre>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom VS Code-style Status Bar -->
+    <footer class="ide-statusbar">
+      <div class="ide-sb-left">
+        <span class="ide-sb-remote">⚡ remote: browser-wasm</span>
+        <span class="ide-sb-item">main</span>
+        <span class="ide-sb-item" id="sb-coi">SAB: checking…</span>
+        <span class="ide-sb-item" id="sb-files">0 files</span>
+      </div>
+      <div class="ide-sb-right">
+        <span class="ide-sb-item" id="sb-lang">C++</span>
+        <span class="ide-sb-item" id="sb-cursor">Ln 1, Col 1</span>
+        <span class="ide-sb-item">9 Hermetic Toolchains</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Quick Open Modal (Cmd/Ctrl+P) -->
+  <div class="ide-modal-backdrop" id="quickopen-modal" hidden>
+    <div class="ide-modal">
+      <input type="text" id="quickopen-input" placeholder="Type a file path (e.g. java_bridge.c, BUILD.bazel, cpp_fib.cc)…" autocomplete="off">
+      <div class="ide-modal-list" id="quickopen-list"></div>
+    </div>
+  </div>
+
+  <script type="module" src="ide.js"></script>
+</body>
+</html>

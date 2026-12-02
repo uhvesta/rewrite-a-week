@@ -63,6 +63,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Remote IDE: https://uhvesta.github.io/rewrite-a-week/ide/
   - Playground: playground.md
   - Toolchains: toolchains.md
   - Architecture: architecture.md

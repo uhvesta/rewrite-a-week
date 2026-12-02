@@ -2,7 +2,8 @@
 
 Nine **100% hermetic Bazel toolchains** (zero Xcode, zero host compilers, zero host runtimes) wired into a single universal FFI call stack where **all 9 languages call each other in any order** — both natively in one OS process and live in WebAssembly in your browser.
 
-[Open the Browser Playground](playground.md){ .md-button .md-button--primary }
+[Open Full-Screen Remote IDE](https://uhvesta.github.io/rewrite-a-week/ide/){ .md-button .md-button--primary }
+[Open Inline Playground](playground.md){ .md-button }
 
 ## The 9 Languages on One Call Stack
 

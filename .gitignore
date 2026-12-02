@@ -14,3 +14,4 @@ docs/playground/*.class
 docs/playground/wasm_exec.js
 docs/playground/sizes.json
 docs/playground/repo_files.json
+docs/ide/workspace.json

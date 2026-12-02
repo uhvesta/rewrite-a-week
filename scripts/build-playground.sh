@@ -130,6 +130,34 @@ for rel in repo_files:
             bundled[rel] = src_f.read()
 with open(os.path.join(out, "repo_files.json"), "w", encoding="utf-8") as f:
     json.dump(bundled, f)
+
+# Bundle the entire real repo source tree for the standalone Remote IDE (docs/ide/workspace.json).
+ide_out = os.path.join(repo_root, "docs", "ide")
+os.makedirs(ide_out, exist_ok=True)
+ide_roots = ["examples", "chain", "wasm", "bazel"]
+ide_top_files = ["MODULE.bazel", ".bazelrc"]
+workspace = {}
+for rel in ide_top_files:
+    full = os.path.join(repo_root, rel)
+    if os.path.isfile(full):
+        with open(full, "r", encoding="utf-8", errors="replace") as src_f:
+            workspace[rel] = src_f.read()
+for root_dir in ide_roots:
+    abs_root = os.path.join(repo_root, root_dir)
+    if not os.path.isdir(abs_root):
+        continue
+    for dirpath, dirnames, filenames in os.walk(abs_root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d != "__pycache__")
+        for fn in sorted(filenames):
+            if fn.endswith((".wasm", ".gz", ".class", ".o", ".a", ".so", ".dylib")):
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
+            with open(full, "r", encoding="utf-8", errors="replace") as src_f:
+                workspace[rel] = src_f.read()
+with open(os.path.join(ide_out, "workspace.json"), "w", encoding="utf-8") as f:
+    json.dump(workspace, f, sort_keys=True)
+print(f"build-playground: bundled {len(workspace)} real repo files into docs/ide/workspace.json", file=sys.stderr)
 EOF
 
 echo "build-playground: done!" >&2

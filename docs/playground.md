@@ -5,6 +5,8 @@ hide:
 
 # Polyglot IDE Playground
 
+[Launch Full-Screen Remote IDE (Real Repo File Tree + Multi-Tab Editor + Debugger) ↗](https://uhvesta.github.io/rewrite-a-week/ide/){ .md-button .md-button--primary }
+
 Explore and edit a **9-language Bazel workspace** — C, C++, JavaScript, Rust, Zig, Swift, Go, Python, and Java — and run all 9 languages in **one unbroken live call stack right in your browser** using **100% real toolchains in WebAssembly** (nothing sent to a server, zero toy compilers or interpreters).
 
 Browse the full native source & FFI glue directly on GitHub:
