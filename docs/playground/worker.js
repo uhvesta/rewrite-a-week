@@ -201,15 +201,49 @@ function runJvmHopSync(bTag, bPay) {
 // --- Active chain call-stack state (synchronous tagged-union stack across all 9 runtimes!)
 let activeRun = null;
 
+const BRIDGE_INFO = {
+  0: "WASM export c_hop(tag: i32, pay: i64) → import env.wasm_next",
+  1: "WASM export cpp_hop(tag: i32, pay: i64) → import env.wasm_next",
+  2: "WASM export rust_hop(tag: i32, pay: i64) → import env.wasm_next",
+  3: "WASM export zig_hop(tag: i32, pay: i64) → import env.wasm_next",
+  4: "Embedded Swift @_expose(wasm) swift_hop(i32, i64) → @_extern(wasm) wasm_next",
+  5: "Go js.FuncOf(polyglotGoHop) → syscall/js wasmNextTagged",
+  6: "Pyodide CPython _polyglot_py_hop → js.wasmNextTagged",
+  7: "Browser JS function call → hostNext(tag, pay)",
+  8: "SharedArrayBuffer Atomics.wait ↔ OpenJDK 27 stdin/stdout (PolyglotDriver)",
+};
+
+function hex64(pay) {
+  const u = BigInt.asUintN(64, BigInt(pay));
+  const h = u.toString(16).padStart(16, "0");
+  return `0x${h.slice(0, 8)}_${h.slice(8)}`;
+}
+
 function hostEnter(langId, bTag, bPay, aTag, aPay, extraRuntime) {
   if (!activeRun) return;
   const meta = LANG_META[langId];
   const rt = extraRuntime || activeRun.runtimeOverrides[langId] || meta.runtime;
   const before = formatTagged(bTag, bPay);
   const after = formatTagged(aTag, aPay);
+  const prevId = activeRun.step > 0 ? activeRun.chain[activeRun.step - 1] : -1;
+  const nextId = activeRun.step + 1 < activeRun.chain.length ? activeRun.chain[activeRun.step + 1] : -1;
   const ev = {
-    kind: "enter", langId, lang: meta.name, key: meta.key, runtime: rt,
-    depth: activeRun.depth, step: activeRun.step, before, after,
+    kind: "enter",
+    langId,
+    lang: meta.name,
+    key: meta.key,
+    runtime: rt,
+    bridge: BRIDGE_INFO[langId],
+    callerLang: prevId >= 0 ? LANG_META[prevId].name : "Browser Host",
+    calleeLang: nextId >= 0 ? LANG_META[nextId].name : null,
+    depth: activeRun.depth,
+    step: activeRun.step,
+    before,
+    after,
+    bTag: Number(bTag),
+    bHex: hex64(bPay),
+    aTag: Number(aTag),
+    aHex: hex64(aPay),
   };
   activeRun.events.push(ev);
   activeRun.lines.push(`[depth=${ev.depth} step=${ev.step}] ENTER ${meta.name} (${rt}): ${before} -> ${after}`);
@@ -220,9 +254,20 @@ function hostExit(langId, fTag, fPay, extraRuntime) {
   const meta = LANG_META[langId];
   const rt = extraRuntime || activeRun.runtimeOverrides[langId] || meta.runtime;
   const value = formatTagged(fTag, fPay);
+  const prevId = activeRun.step > 0 ? activeRun.chain[activeRun.step - 1] : -1;
   const ev = {
-    kind: "exit", langId, lang: meta.name, key: meta.key, runtime: rt,
-    depth: activeRun.depth, step: activeRun.step, value,
+    kind: "exit",
+    langId,
+    lang: meta.name,
+    key: meta.key,
+    runtime: rt,
+    bridge: BRIDGE_INFO[langId],
+    returnToLang: prevId >= 0 ? LANG_META[prevId].name : "Browser Host",
+    depth: activeRun.depth,
+    step: activeRun.step,
+    value,
+    fTag: Number(fTag),
+    fHex: hex64(fPay),
   };
   activeRun.events.push(ev);
   activeRun.lines.push(`[depth=${ev.depth} step=${ev.step}] EXIT  ${meta.name} (${rt}): ${value}`);

@@ -27,6 +27,14 @@ filegroup(
     ),
 )
 
+filegroup(
+    name = "linux_runtime_libs",
+    srcs = glob(
+        ["toolchain/usr/lib/swift/linux/*.so*"],
+        allow_empty = True,
+    ),
+)
+
 # swift-format, run by the hub's :swift-format alias. On macOS it links only
 # the OS's Swift runtime; on Linux it loads the runtime shipped next to it
 # (../lib/swift/linux), so those libraries come along as runfiles.

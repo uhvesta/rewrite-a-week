@@ -520,10 +520,32 @@ function mount(root) {
     <div class="pg-results" hidden>
       <div class="pg-summary"></div>
       <div class="pg-view-tabs">
-        <button type="button" class="pg-vtab is-active" data-view="stack">Call-Stack Ladder</button>
+        <button type="button" class="pg-vtab is-active" data-view="stepper">Interactive Call Stack</button>
+        <button type="button" class="pg-vtab" data-view="stack">Full Ladder</button>
         <button type="button" class="pg-vtab" data-view="trace">Raw Trace</button>
       </div>
-      <div class="pg-stack"></div>
+      <div class="pg-stepper">
+        <div class="pg-playbar">
+          <button type="button" class="pg-step-btn pg-step-first" title="First step">⏮</button>
+          <button type="button" class="pg-step-btn pg-step-prev" title="Previous step">◀ Prev</button>
+          <button type="button" class="pg-step-btn pg-step-play" title="Play / Pause animation">▶ Play</button>
+          <button type="button" class="pg-step-btn pg-step-next" title="Next step">Next ▶</button>
+          <button type="button" class="pg-step-btn pg-step-last" title="Last step">⏭</button>
+          <input type="range" class="pg-scrub" min="0" max="0" value="0" aria-label="Step timeline">
+          <span class="pg-step-label">Step 0 / 0</span>
+        </div>
+        <div class="pg-visual-grid">
+          <div class="pg-nested-panel">
+            <div class="pg-panel-title">Live Nested Call Stack (active frames right now)</div>
+            <div class="pg-nested-stack"></div>
+          </div>
+          <div class="pg-detail-panel">
+            <div class="pg-panel-title">Current FFI Transition</div>
+            <div class="pg-hop-detail"></div>
+          </div>
+        </div>
+      </div>
+      <div class="pg-stack" hidden></div>
       <pre class="pg-trace" hidden></pre>
     </div>
   `;
@@ -634,15 +656,141 @@ function mount(root) {
     }).join("");
   }
 
+  let lastEvents = [];
+  let cursor = 0;
+  let playTimer = null;
+
+  const TAG_NAMES = { 0: "Int(i64)", 1: "Pair(i32,i32)", 2: "Ratio(i32,i32)" };
+
+  function stopPlayback() {
+    if (playTimer !== null) {
+      clearInterval(playTimer);
+      playTimer = null;
+    }
+    const btn = $(".pg-step-play");
+    if (btn) btn.textContent = "▶ Play";
+  }
+
+  function renderNestedAt(index) {
+    if (!lastEvents.length) return;
+    cursor = Math.max(0, Math.min(index, lastEvents.length - 1));
+    const ev = lastEvents[cursor];
+
+    $(".pg-scrub").max = String(lastEvents.length - 1);
+    $(".pg-scrub").value = String(cursor);
+    $(".pg-step-label").textContent = `Event ${cursor + 1} / ${lastEvents.length} · ${ev.kind === "enter" ? "CALL ↓" : "RETURN ↑"}`;
+
+    // Reconstruct the exact live stack frames active at `cursor`
+    const activeFrames = [];
+    for (let i = 0; i <= cursor; i++) {
+      const e = lastEvents[i];
+      if (e.kind === "enter") {
+        activeFrames.push({ ...e, returning: false, returnedVal: null });
+      } else {
+        if (i === cursor && activeFrames.length) {
+          activeFrames[activeFrames.length - 1].returning = true;
+          activeFrames[activeFrames.length - 1].returnedVal = e.value;
+        } else {
+          activeFrames.pop();
+        }
+      }
+    }
+
+    // Highlight the active chip in the top chain bar too!
+    for (const chip of $$(".pg-chip")) {
+      const idx = Number(chip.dataset.idx);
+      chip.classList.toggle("is-current", idx === ev.step);
+      chip.classList.toggle("is-on-stack", activeFrames.some((f) => f.step === idx));
+    }
+
+    // Render truly nested call-stack boxes (outermost frame -> innermost active frame)
+    let html = "";
+    const renderLevel = (i) => {
+      if (i >= activeFrames.length) return "";
+      const f = activeFrames[i];
+      const l = LANG_BY_ID[f.langId];
+      const isTop = i === activeFrames.length - 1;
+      const cls = isTop
+        ? (f.returning ? "pg-box is-top is-returning" : "pg-box is-top is-calling")
+        : "pg-box is-waiting";
+      const statusBadge = isTop
+        ? (f.returning ? `▲ RETURNING ${f.returnedVal}` : (f.calleeLang ? `▼ CALLING ${f.calleeLang}` : "★ DEEPEST FRAME (base case)"))
+        : `⏸ paused on stack, awaiting ${activeFrames[i + 1].lang}`;
+      return `
+        <div class="${cls}" style="--lang-color:${l.color}" data-jump-key="${f.key}">
+          <div class="pg-box-head">
+            <span class="pg-box-depth">#${f.depth}</span>
+            <span class="pg-box-lang">${f.lang}</span>
+            <span class="pg-box-val">${f.before} → <strong>${f.after}</strong></span>
+            <span class="pg-box-state">${statusBadge}</span>
+          </div>
+          ${i + 1 < activeFrames.length ? `<div class="pg-box-arrow">↳ FFI call into <strong>${activeFrames[i + 1].lang}</strong> (${activeFrames[i + 1].bridge})</div>` : ""}
+          ${renderLevel(i + 1)}
+        </div>`;
+    };
+    html = renderLevel(0);
+    $(".pg-nested-stack").innerHTML = html;
+
+    // Render Right-Side Hop Inspector Card
+    const l = LANG_BY_ID[ev.langId];
+    if (ev.kind === "enter") {
+      const nextLine = ev.calleeLang
+        ? `Then pushes a new frame by calling <strong>${ev.calleeLang}</strong> while keeping <strong>${ev.lang}</strong> suspended on the stack.`
+        : `This is the <strong>deepest frame (depth ${ev.depth})</strong> — no next hop, so the stack now unwinds back up to <strong>${ev.callerLang}</strong>.`;
+      $(".pg-hop-detail").innerHTML = `
+        <div class="pg-detail-banner pg-detail-banner--enter" style="--lang-color:${l.color}">
+          <span class="pg-detail-pill">CALL · DEPTH ${ev.depth}</span>
+          <span><strong>${ev.callerLang}</strong> ──▶ <strong>${ev.lang}</strong></span>
+        </div>
+        <div class="pg-detail-row"><span class="pg-dk">Runtime</span><span class="pg-dv">${ev.runtime}</span></div>
+        <div class="pg-detail-row"><span class="pg-dk">FFI Bridge</span><span class="pg-dv"><code>${ev.bridge}</code></span></div>
+        <div class="pg-adt-flow">
+          <div class="pg-adt-card">
+            <div class="pg-adt-label">Input ADT</div>
+            <div class="pg-adt-val">${ev.before}</div>
+            <div class="pg-adt-wire">tag=${ev.bTag} (${TAG_NAMES[ev.bTag]}) · ${ev.bHex}</div>
+          </div>
+          <div class="pg-adt-arrow">⇒</div>
+          <div class="pg-adt-card pg-adt-card--after">
+            <div class="pg-adt-label">Transformed by ${ev.lang}</div>
+            <div class="pg-adt-val">${ev.after}</div>
+            <div class="pg-adt-wire">tag=${ev.aTag} (${TAG_NAMES[ev.aTag]}) · ${ev.aHex}</div>
+          </div>
+        </div>
+        <p class="pg-detail-explain">${nextLine}</p>
+        <button type="button" class="md-button pg-inspect-code" data-lang-key="${ev.key}">View ${ev.lang} code in editor</button>
+      `;
+    } else {
+      $(".pg-hop-detail").innerHTML = `
+        <div class="pg-detail-banner pg-detail-banner--exit" style="--lang-color:${l.color}">
+          <span class="pg-detail-pill">RETURN · UNWINDING DEPTH ${ev.depth}</span>
+          <span><strong>${ev.lang}</strong> ──▶ <strong>${ev.returnToLang}</strong></span>
+        </div>
+        <div class="pg-detail-row"><span class="pg-dk">Runtime</span><span class="pg-dv">${ev.runtime}</span></div>
+        <div class="pg-detail-row"><span class="pg-dk">Returning via</span><span class="pg-dv"><code>${ev.bridge}</code></span></div>
+        <div class="pg-adt-flow">
+          <div class="pg-adt-card pg-adt-card--after">
+            <div class="pg-adt-label">Returned ADT Value</div>
+            <div class="pg-adt-val">${ev.value}</div>
+            <div class="pg-adt-wire">tag=${ev.fTag} (${TAG_NAMES[ev.fTag]}) · ${ev.fHex}</div>
+          </div>
+        </div>
+        <p class="pg-detail-explain"><strong>${ev.lang}</strong> received <code>${ev.value}</code> from deeper frames, popped its stack frame, and returned back to <strong>${ev.returnToLang}</strong>.</p>
+        <button type="button" class="md-button pg-inspect-code" data-lang-key="${ev.key}">View ${ev.lang} code in editor</button>
+      `;
+    }
+  }
+
   function renderStack(events) {
+    lastEvents = events;
     const stackEl = $(".pg-stack");
-    stackEl.innerHTML = events.map((ev) => {
+    stackEl.innerHTML = events.map((ev, i) => {
       const l = LANG_BY_ID[ev.langId];
       const indent = (ev.depth - 1) * 14;
       const isEnter = ev.kind === "enter";
       const valText = isEnter ? `${ev.before} → ${ev.after}` : `returned ${ev.value}`;
       return `
-        <div class="pg-frame pg-frame--${ev.kind}" style="margin-left:${indent}px;--lang-color:${l.color}">
+        <div class="pg-frame pg-frame--${ev.kind}" data-ev-idx="${i}" style="margin-left:${indent}px;--lang-color:${l.color}" title="Click to inspect this exact stack state">
           <span class="pg-frame-dir">${isEnter ? "▼ ENTER" : "▲ EXIT "}</span>
           <span class="pg-frame-depth">d${ev.depth}</span>
           <span class="pg-frame-lang">${ev.lang}</span>
@@ -650,6 +798,11 @@ function mount(root) {
           <span class="pg-frame-val">${valText}</span>
         </div>`;
     }).join("");
+
+    // Start the interactive stepper at the deepest peak frame so you immediately see ALL languages stacked!
+    const peakIdx = events.findIndex((e) => e.kind === "enter" && !e.calleeLang);
+    stopPlayback();
+    renderNestedAt(peakIdx >= 0 ? peakIdx : 0);
   }
 
   const setRunning = (id) => {
@@ -791,10 +944,48 @@ function mount(root) {
     vtab.addEventListener("click", () => {
       const mode = vtab.dataset.view;
       for (const b of $$(".pg-vtab")) b.classList.toggle("is-active", b === vtab);
+      $(".pg-stepper").hidden = mode !== "stepper";
       $(".pg-stack").hidden = mode !== "stack";
       $(".pg-trace").hidden = mode !== "trace";
     });
   }
+
+  $(".pg-step-first").addEventListener("click", () => { stopPlayback(); renderNestedAt(0); });
+  $(".pg-step-prev").addEventListener("click", () => { stopPlayback(); renderNestedAt(cursor - 1); });
+  $(".pg-step-next").addEventListener("click", () => { stopPlayback(); renderNestedAt(cursor + 1); });
+  $(".pg-step-last").addEventListener("click", () => { stopPlayback(); renderNestedAt(lastEvents.length - 1); });
+  $(".pg-scrub").addEventListener("input", (e) => { stopPlayback(); renderNestedAt(Number(e.target.value)); });
+  $(".pg-step-play").addEventListener("click", () => {
+    if (playTimer !== null) return stopPlayback();
+    if (!lastEvents.length) return;
+    if (cursor >= lastEvents.length - 1) renderNestedAt(0);
+    $(".pg-step-play").textContent = "⏸ Pause";
+    playTimer = setInterval(() => {
+      if (cursor >= lastEvents.length - 1) return stopPlayback();
+      renderNestedAt(cursor + 1);
+    }, 650);
+  });
+
+  $(".pg-stack").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-ev-idx]");
+    if (!row) return;
+    stopPlayback();
+    renderNestedAt(Number(row.dataset.evIdx));
+    for (const b of $$(".pg-vtab")) b.classList.toggle("is-active", b.dataset.view === "stepper");
+    $(".pg-stepper").hidden = false;
+    $(".pg-stack").hidden = true;
+    $(".pg-trace").hidden = true;
+  });
+
+  $(".pg-results").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lang-key], [data-jump-key]");
+    if (!btn) return;
+    const key = btn.dataset.langKey || btn.dataset.jumpKey;
+    if (key && key in LANG_BY_KEY) {
+      selectTab(key);
+      $(".pg-tabs").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
 
   $(".pg-runbtn").addEventListener("click", toggleRun);
 

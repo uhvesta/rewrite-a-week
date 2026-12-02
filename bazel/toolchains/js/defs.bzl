@@ -55,6 +55,15 @@ def _js_binary_impl(ctx):
     for k, v in ctx.attr.env.items():
         env_lines.append('export {k}="{v}"'.format(k = k, v = ctx.expand_location(v, ctx.attr.data)))
 
+    swift_lib_dirs = {}
+    for f in ctx.files.data:
+        if f.basename == "libswiftCore.so":
+            d = f.short_path.rsplit("/", 1)[0]
+            swift_lib_dirs[d] = True
+    if swift_lib_dirs:
+        dirs = ":".join(['"${ROOT}/' + d + '"' for d in sorted(swift_lib_dirs.keys())])
+        env_lines.append('export LD_LIBRARY_PATH=' + dirs + '${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}')
+
     launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         output = launcher,

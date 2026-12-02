@@ -138,6 +138,7 @@ js_binary(
         ":polyglot_napi.node",
         "polyglot_py.py",
         "//chain/go:go_part",
+        "@swift_toolchains//:linux_runtime_libs",
     ],
     entry_point = "run_chain.mjs",
     env = {

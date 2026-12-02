@@ -15,7 +15,7 @@ jobs:
           bazelisk-cache: true
           disk-cache: ci-linux
           repository-cache: true
-      - name: Test all 9 hermetic toolchains and WASM modules
+      - name: Test all 9 hermetic toolchains (static musl) and WASM modules
         run: bazel test --test_output=errors //examples/hello:all_9_toolchains_test //wasm:wasm_e2e_test
-      - name: Test 9-language native FFI chain
-        run: bazel test --test_output=errors //chain:polyglot_chain_test
+      - name: Test 9-language native FFI chain (glibc 2.35 matching Node/Python/JDK)
+        run: bazel test --config=linux_x86_64_gnu --test_output=errors //chain:polyglot_chain_test

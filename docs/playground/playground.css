@@ -398,3 +398,242 @@
   background: var(--md-code-bg-color);
   border-radius: 0.25rem;
 }
+
+/* Interactive Step-by-Step Nested Call Stack & Hop Inspector */
+.pg-chip.is-on-stack {
+  outline: 2px solid var(--lang-color);
+}
+.pg-chip.is-current {
+  background: var(--lang-color);
+  color: #111;
+  font-weight: 700;
+}
+.pg-chip.is-current .pg-chip-step,
+.pg-chip.is-current .pg-chip-rm {
+  color: #111;
+}
+
+.pg-playbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.6rem;
+  margin-bottom: 0.6rem;
+  background: var(--md-code-bg-color);
+  border-radius: 0.25rem;
+}
+
+.pg-step-btn {
+  font-size: 0.68rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.2rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  cursor: pointer;
+}
+
+.pg-step-btn:hover {
+  border-color: var(--md-accent-fg-color);
+}
+
+.pg-scrub {
+  flex: 1;
+  min-width: 8rem;
+  accent-color: var(--md-accent-fg-color);
+}
+
+.pg-step-label {
+  font-family: var(--md-code-font-family);
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--md-default-fg-color--light);
+}
+
+.pg-visual-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+}
+
+@media (max-width: 820px) {
+  .pg-visual-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pg-nested-panel,
+.pg-detail-panel {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.25rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--md-code-bg-color);
+}
+
+.pg-panel-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--md-default-fg-color--light);
+  margin-bottom: 0.5rem;
+}
+
+.pg-box {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-left: 4px solid var(--lang-color);
+  border-radius: 0.25rem;
+  padding: 0.4rem 0.5rem;
+  margin-top: 0.35rem;
+  background: var(--md-default-bg-color);
+  cursor: pointer;
+}
+
+.pg-box.is-top {
+  box-shadow: 0 0 0 2px var(--lang-color);
+}
+
+.pg-box-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--md-code-font-family);
+  font-size: 0.68rem;
+}
+
+.pg-box-depth {
+  font-size: 0.6rem;
+  padding: 0.05rem 0.28rem;
+  border-radius: 0.15rem;
+  background: var(--md-default-fg-color--lightest);
+}
+
+.pg-box-lang {
+  font-weight: 700;
+}
+
+.pg-box-val {
+  color: var(--md-default-fg-color--light);
+}
+
+.pg-box-state {
+  margin-left: auto;
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--md-accent-fg-color);
+}
+
+.pg-box.is-waiting > .pg-box-head > .pg-box-state {
+  color: var(--md-default-fg-color--light);
+  font-weight: 400;
+}
+
+.pg-box-arrow {
+  font-family: var(--md-code-font-family);
+  font-size: 0.61rem;
+  color: var(--md-default-fg-color--light);
+  margin: 0.2rem 0 0.1rem 0.3rem;
+}
+
+.pg-detail-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 4px solid var(--lang-color);
+  border-radius: 0.2rem;
+  background: var(--md-default-bg-color);
+  font-size: 0.74rem;
+  margin-bottom: 0.55rem;
+}
+
+.pg-detail-pill {
+  font-family: var(--md-code-font-family);
+  font-size: 0.6rem;
+  font-weight: 700;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.15rem;
+  background: var(--lang-color);
+  color: #111;
+}
+
+.pg-detail-row {
+  display: flex;
+  gap: 0.5rem;
+  font-size: 0.68rem;
+  margin-bottom: 0.3rem;
+}
+
+.pg-dk {
+  min-width: 4.5rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color--light);
+}
+
+.pg-dv {
+  word-break: break-word;
+}
+
+.pg-adt-flow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.6rem 0;
+}
+
+.pg-adt-card {
+  flex: 1;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.2rem;
+  background: var(--md-default-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+}
+
+.pg-adt-card--after {
+  border-color: var(--md-accent-fg-color);
+}
+
+.pg-adt-label {
+  font-size: 0.6rem;
+  color: var(--md-default-fg-color--light);
+  text-transform: uppercase;
+}
+
+.pg-adt-val {
+  font-family: var(--md-code-font-family);
+  font-size: 0.85rem;
+  font-weight: 700;
+  margin: 0.12rem 0;
+}
+
+.pg-adt-wire {
+  font-family: var(--md-code-font-family);
+  font-size: 0.58rem;
+  color: var(--md-default-fg-color--light);
+  word-break: break-all;
+}
+
+.pg-adt-arrow {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--md-accent-fg-color);
+}
+
+.pg-detail-explain {
+  font-size: 0.7rem;
+  line-height: 1.45;
+  margin: 0.45rem 0 0.6rem;
+}
+
+.pg-inspect-code {
+  font-size: 0.68rem !important;
+  padding: 0.28em 0.8em !important;
+}
+
+.pg-frame {
+  cursor: pointer;
+}

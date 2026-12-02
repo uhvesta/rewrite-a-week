@@ -207,6 +207,18 @@ swift_tools(
 )
 """
 
+_SWIFT_TOOLS_GNU = """
+swift_tools(
+    name = "{v_}_tools_{exec}_to_{target}",
+    additional_inputs = [
+        "@@{compiler}//:compiler_files",
+    ],
+    swift_autolink_extract = "@@{compiler}//:toolchain/usr/bin/swift-autolink-extract",
+    swift_driver = "@@{compiler}//:toolchain/usr/bin/swiftc",
+    swift_symbolgraph_extract = "@@{compiler}//:toolchain/usr/bin/swift-symbolgraph-extract",
+)
+"""
+
 _MACOS_TOOLCHAIN = """
 swift_toolchain(
     name = "swift_{v_}_{exec}_to_macos_arm64",
@@ -316,6 +328,50 @@ toolchain(
 )
 """
 
+_GNU_TOOLCHAIN = """
+swift_toolchain(
+    name = "swift_{v_}_{exec}_to_linux_{arch}_gnu",
+    arch = "{arch}",
+    copts = [
+        "-target",
+        "{arch}-unknown-linux-gnu",
+        "-Xcc",
+        "--target={arch}-unknown-linux-gnu",
+        "-Xwrapped-swift=-resource-dir={tc_dir}/usr/lib/swift",
+    ],
+    env = {{"RULES_SWIFT_NO_XCRUN": "1"}},
+    features = [
+        "swift._supports_upcoming_features",
+        "swift.no_embed_debug_module",
+        "swift.use_autolink_extract",
+        "-swift.remap_xcode_path",
+    ],
+    linker_inputs = ["@@{compiler}//:compiler_files"],
+    linkopts = [
+        "-L{tc_dir}/usr/lib/swift/linux",
+        "-lswiftCore",
+        "-Wl,-rpath,$ORIGIN/../../{compiler}/toolchain/usr/lib/swift/linux",
+    ],
+    os = "wasi",
+    parsed_version = "{version}",
+    swift_tools = ":{v_}_tools_{exec}_to_linux_{arch}_gnu",
+    version_file = "swift-version-{version}",
+)
+
+toolchain(
+    name = "{v_}_{exec}_to_linux_{arch}_gnu",
+    exec_compatible_with = {exec_constraints},
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:{arch}",
+        "@llvm//constraints/libc:gnu.2.35",
+    ],
+    target_settings = [":is_{v_}"],
+    toolchain = ":swift_{v_}_{exec}_to_linux_{arch}_gnu",
+    toolchain_type = "@rules_swift//toolchains:toolchain_type",
+)
+"""
+
 # swift-format ships in each release, so each (release, build host) pair
 # also gets a swift-format toolchain; see tools.bzl.
 _SWIFT_FORMAT = """
@@ -403,6 +459,53 @@ def _hub_impl(rctx):
                     sysroot = sysroot,
                     **fmt
                 ))
+                if exec == "linux_" + arch:
+                    content.append(_SWIFT_TOOLS_GNU.format(
+                        target = "linux_%s_gnu" % arch,
+                        **fmt
+                    ))
+                    content.append(_GNU_TOOLCHAIN.format(
+                        arch = arch,
+                        **fmt
+                    ))
+
+    default_repos = versions[rctx.attr.default_version]
+    content.append("""
+filegroup(
+    name = "empty_files",
+    srcs = [],
+)
+
+config_setting(
+    name = "is_linux_x86_64_gnu",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@llvm//constraints/libc:gnu.2.35",
+    ],
+)
+
+config_setting(
+    name = "is_linux_aarch64_gnu",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@llvm//constraints/libc:gnu.2.35",
+    ],
+)
+
+alias(
+    name = "linux_runtime_libs",
+    actual = select({{
+        ":is_linux_x86_64_gnu": "@@{x86_64}//:linux_runtime_libs",
+        ":is_linux_aarch64_gnu": "@@{aarch64}//:linux_runtime_libs",
+        "//conditions:default": ":empty_files",
+    }}),
+)
+""".format(
+        x86_64 = canonical[default_repos["compiler_linux_x86_64"]],
+        aarch64 = canonical[default_repos["compiler_linux_aarch64"]],
+    ))
 
     rctx.file("BUILD.bazel", "".join(content))
     rctx.file(".swift-version", rctx.attr.default_version + "\n")
