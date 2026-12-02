@@ -481,53 +481,524 @@ public final class JavaFib {
 `,
 };
 
-export const WORKSPACE_TEMPLATES = {
-  ring: {
-    id: "ring",
-    label: "9-Lang Fib Ring",
-    desc: "Clean minimal Bazel workspace (C → C++ → JS → Rust → Zig → Swift → Go → Py → Java ↺ C)",
-    openTabs: ["BUILD.bazel", "src/cpp_fib.cc", "glue/wasm_imports.js", "abi/fib_abi.h", "src/JavaFib.java"],
-    active: "src/cpp_fib.cc",
-    overrides: {},
-  },
-  bazel_copts: {
-    id: "bazel_copts",
-    label: "Bazel copts + C++ Entry",
-    desc: "Edits BUILD.bazel: entry='cpp_fib' & copts=['-Os', '-DFIB_BOOST=1'] (live LLVM 22 clang++ compile!)",
-    openTabs: ["BUILD.bazel", "src/cpp_fib.cc", "abi/fib_abi.h", "src/js_fib.mjs"],
-    active: "BUILD.bazel",
-    overrides: {
-      "BUILD.bazel": WORKSPACE_FILES["BUILD.bazel"]
-        .replace('copts = ["-Os"],\n    exports = ["cpp_fib"]', 'copts = ["-Os", "-DFIB_BOOST=1"],\n    exports = ["cpp_fib"]')
-        .replace('entry = "c_fib",\n    default_n = 10,', 'entry = "cpp_fib",\n    default_n = 7,'),
-    },
-  },
-  rewired_glue: {
-    id: "rewired_glue",
-    label: "Rewired FFI Glue",
-    desc: "Edits glue/wasm_imports.js to trace & intercept every C++ -> JavaScript FFI call live!",
-    openTabs: ["glue/wasm_imports.js", "src/cpp_fib.cc", "src/js_fib.mjs", "BUILD.bazel"],
-    active: "glue/wasm_imports.js",
-    overrides: {
-      "glue/wasm_imports.js": `// LIVE FFI Glue — Intercepting & logging every C++ -> JavaScript call!
-function createWasmImports(rt) {
-  return {
-    env: {
-      fib_enter: (langId, n) => rt.enter(langId, n),
-      fib_exit:  (langId, n, val) => rt.exit(langId, n, val),
+export const CHAIN_WORKSPACE_FILES = {
+  "MODULE.bazel": WORKSPACE_FILES["MODULE.bazel"],
 
-      cpp_fib:   (n) => rt.callCpp(n),
-      js_fib:    (n) => {
-        rt.log("Intercepted C++ -> JS call: js_fib(" + n + ")");
-        return rt.callJs(n);
-      },
-      zig_fib:   (n) => rt.callZig(n),
-      swift_fib: (n) => rt.callSwift(n),
-      go_fib:    (n) => rt.callGo(n),
-    },
-  };
+  "BUILD.bazel": `# Live Bazel build file — 9-Language Tagged-Union FFI Chain!
+# Try editing:
+#   - chain = ["c", "cpp", "go", "py", "js", "java"]  -> customize the hop order!
+#   - copts = ["-Os", "-DCHAIN_DELTA=5"]              -> triggers real LLVM 22 recompile!
+#   - Add a file (e.g. src/helper.c) & list it in srcs = ["src/c_hop.c", "src/helper.c"]!
+
+load("@polyglot//wasm:defs.bzl",
+    "cc_wasm_library",
+    "rust_wasm_library",
+    "zig_wasm_library",
+    "swift_wasm_library",
+    "go_wasm_binary",
+    "py_wasm_library",
+    "java_wasm_library",
+    "js_library",
+    "polyglot_binary",
+)
+
+cc_wasm_library(
+    name = "c_hop",
+    srcs = ["src/c_hop.c"],
+    hdrs = ["abi/chain_abi.h"],
+    copts = ["-Os"],
+    exports = ["c_hop"],
+)
+
+cc_wasm_library(
+    name = "cpp_hop",
+    srcs = ["src/cpp_hop.cc"],
+    hdrs = ["abi/chain_abi.h"],
+    copts = ["-Os"],
+    exports = ["cpp_hop"],
+)
+
+rust_wasm_library(
+    name = "rust_hop",
+    srcs = ["src/rust_hop.rs"],
+    exports = ["rust_hop"],
+)
+
+zig_wasm_library(
+    name = "zig_hop",
+    srcs = ["src/zig_hop.zig"],
+    exports = ["zig_hop"],
+)
+
+swift_wasm_library(
+    name = "swift_hop",
+    srcs = ["src/swift_hop.swift"],
+    exports = ["swift_hop"],
+)
+
+go_wasm_binary(
+    name = "go_hop",
+    srcs = ["src/go_hop.go"],
+)
+
+py_wasm_library(
+    name = "py_hop",
+    srcs = ["src/py_hop.py"],
+    bridge = "glue/py_chain_bridge.py",
+)
+
+js_library(
+    name = "js_hop",
+    srcs = ["src/js_hop.mjs"],
+)
+
+java_wasm_library(
+    name = "java_hop",
+    srcs = ["src/PolyglotHop.java"],
+    driver = "glue/PolyglotDriver.java",
+    javacopts = [],
+)
+
+polyglot_binary(
+    name = "polyglot_chain",
+    mode = "chain",
+    default_value = 1,
+    chain = ["js", "cpp", "rust", "zig", "swift", "go", "c", "py", "java"],
+    deps = [
+        ":c_hop",
+        ":cpp_hop",
+        ":rust_hop",
+        ":zig_hop",
+        ":swift_hop",
+        ":go_hop",
+        ":py_hop",
+        ":js_hop",
+        ":java_hop",
+    ],
+)
+`,
+
+  "abi/chain_abi.h": `#ifndef POLYGLOT_CHAIN_ABI_H
+#define POLYGLOT_CHAIN_ABI_H
+
+#include <stdint.h>
+
+// Live-editable shared C/C++ Tagged-Union ABI header!
+// Editing this header invalidates BOTH //:c_hop and //:cpp_hop in Bazel
+// and recompiles them with real LLVM 22 clang / clang++ in WebAssembly.
+
+#ifndef CHAIN_DELTA
+#define CHAIN_DELTA 0
+#endif
+
+#define POLYGLOT_TAG_INT   0
+#define POLYGLOT_TAG_PAIR  1
+#define POLYGLOT_TAG_RATIO 2
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+__attribute__((import_module("env"), import_name("wasm_enter")))
+void wasm_enter(int32_t lang_id, int32_t b_tag, int64_t b_pay, int32_t a_tag, int64_t a_pay);
+__attribute__((import_module("env"), import_name("wasm_next")))
+int64_t wasm_next(int32_t tag, int64_t pay);
+__attribute__((import_module("env"), import_name("wasm_res_tag")))
+int32_t wasm_res_tag(void);
+__attribute__((import_module("env"), import_name("wasm_set_ret_tag")))
+void wasm_set_ret_tag(int32_t tag);
+__attribute__((import_module("env"), import_name("wasm_exit")))
+void wasm_exit(int32_t lang_id, int32_t f_tag, int64_t f_pay);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // POLYGLOT_CHAIN_ABI_H
+`,
+
+  "glue/py_chain_bridge.py": `# LIVE Python FFI Glue for Tagged-Union Chain (CPython WASM / Pyodide).
+import js
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class IntVal:
+    value: int
+
+@dataclass(frozen=True)
+class PairVal:
+    a: int
+    b: int
+
+@dataclass(frozen=True)
+class RatioVal:
+    num: int
+    den: int
+
+def _i32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    return x - 0x100000000 if x & 0x80000000 else x
+
+def _pack(a: int, b: int) -> int:
+    u = ((a & 0xFFFFFFFF) << 32) | (b & 0xFFFFFFFF)
+    return u - 0x10000000000000000 if u & 0x8000000000000000 else u
+
+def _unpack(raw: int):
+    u = raw & 0xFFFFFFFFFFFFFFFF
+    return _i32(u >> 32), _i32(u & 0xFFFFFFFF)
+
+def _decode(tag: int, pay: int):
+    if tag == 1:
+        a, b = _unpack(pay)
+        return PairVal(a, b)
+    if tag == 2:
+        n, d = _unpack(pay)
+        return RatioVal(n, d)
+    return IntVal(pay)
+
+def _encode(v):
+    match v:
+        case IntVal(x): return 0, int(x)
+        case PairVal(a, b): return 1, _pack(int(a), int(b))
+        case RatioVal(n, d): return 2, _pack(int(n), int(d))
+
+def _polyglot_py_hop(b_tag, b_pay_str):
+    before = _decode(int(b_tag), int(b_pay_str))
+    after = transform(before)
+    a_tag, a_pay = _encode(after)
+    js.wasmEnterTagged(6, int(b_tag), str(b_pay_str), a_tag, str(a_pay))
+    res = js.wasmNextTagged(a_tag, str(a_pay))
+    r_tag = int(res.tag)
+    r_pay_str = str(res.pay)
+    js.wasmExitTagged(6, r_tag, r_pay_str)
+    return [r_tag, r_pay_str]
+`,
+
+  "glue/PolyglotDriver.java": `// LIVE OpenJDK 27 JVM Glue for Tagged-Union Chain (HotSpot Zero VM in WASM).
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+
+public class PolyglotDriver {
+    private static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in));
+
+    private static PolyglotHop.PolyglotVal decode(int tag, long pay) {
+        return switch (tag) {
+            case 1 -> new PolyglotHop.PairVal((int) (pay >>> 32), (int) pay);
+            case 2 -> new PolyglotHop.RatioVal((int) (pay >>> 32), (int) pay);
+            default -> new PolyglotHop.IntVal(pay);
+        };
+    }
+
+    private static int tagOf(PolyglotHop.PolyglotVal v) {
+        return switch (v) {
+            case PolyglotHop.IntVal ignored -> 0;
+            case PolyglotHop.PairVal ignored -> 1;
+            case PolyglotHop.RatioVal ignored -> 2;
+        };
+    }
+
+    private static long payOf(PolyglotHop.PolyglotVal v) {
+        return switch (v) {
+            case PolyglotHop.IntVal(long x) -> x;
+            case PolyglotHop.PairVal(int a, int b) -> ((long) a << 32) | (b & 0xFFFFFFFFL);
+            case PolyglotHop.RatioVal(int n, int d) -> ((long) n << 32) | (d & 0xFFFFFFFFL);
+        };
+    }
+
+    private static String runHop(int bTag, long bPay) throws Exception {
+        PolyglotHop.PolyglotVal before = decode(bTag, bPay);
+        PolyglotHop.PolyglotVal after = PolyglotHop.transform(before);
+        int aTag = tagOf(after);
+        long aPay = payOf(after);
+        System.out.println("NEXT " + bTag + " " + bPay + " " + aTag + " " + aPay);
+        System.out.flush();
+        while (true) {
+            String line = IN.readLine();
+            if (line == null) return aTag + " " + aPay;
+            if (line.startsWith("HOP ")) {
+                String[] p = line.split("\\\\s+");
+                String nested = runHop(Integer.parseInt(p[1]), Long.parseLong(p[2]));
+                System.out.println("DONE " + nested);
+                System.out.flush();
+            } else if (line.startsWith("RES ")) {
+                return line.substring(4).trim();
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("READY " + Runtime.version());
+        System.out.flush();
+        String line;
+        while ((line = IN.readLine()) != null) {
+            if (line.startsWith("HOP ")) {
+                String[] p = line.split("\\\\s+");
+                String res = runHop(Integer.parseInt(p[1]), Long.parseLong(p[2]));
+                System.out.println("DONE " + res);
+                System.out.flush();
+            } else if (line.equals("QUIT")) {
+                break;
+            }
+        }
+    }
 }
 `,
-    },
+
+  "src/c_hop.c": `// LIVE: compiled by real LLVM 22 clang + wasm-ld with -I. against abi/chain_abi.h!
+#include "abi/chain_abi.h"
+
+__attribute__((export_name("c_hop")))
+int64_t c_hop(int32_t tag, int64_t pay) {
+    int32_t hi = (int32_t)((uint64_t)pay >> 32);
+    int32_t lo = (int32_t)((uint64_t)pay & 0xffffffffULL);
+    int64_t next_int = (tag == POLYGLOT_TAG_PAIR)  ? ((int64_t)hi + lo + 1)
+                     : (tag == POLYGLOT_TAG_RATIO) ? ((int64_t)hi * 2 + lo)
+                                                   : (pay * 2 + 1);
+    next_int += CHAIN_DELTA;
+    wasm_enter(0, tag, pay, POLYGLOT_TAG_INT, next_int);
+    int64_t r_pay = wasm_next(POLYGLOT_TAG_INT, next_int);
+    int32_t r_tag = wasm_res_tag();
+    wasm_exit(0, r_tag, r_pay);
+    wasm_set_ret_tag(r_tag);
+    return r_pay;
+}
+`,
+
+  "src/cpp_hop.cc": `// LIVE: compiled by real LLVM 22 clang++ + wasm-ld with copts from BUILD.bazel!
+#include "abi/chain_abi.h"
+
+namespace polyglot {
+struct Tagged {
+    int32_t tag;
+    int64_t pay;
+    static constexpr int64_t pack(int32_t a, int32_t b) noexcept {
+        return static_cast<int64_t>((static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b));
+    }
+    constexpr Tagged transform() const noexcept {
+        const int32_t hi = static_cast<int32_t>(static_cast<uint64_t>(pay) >> 32);
+        const int32_t lo = static_cast<int32_t>(static_cast<uint64_t>(pay) & 0xffffffffULL);
+        if (tag == POLYGLOT_TAG_PAIR)  return {POLYGLOT_TAG_PAIR,  pack(hi + 10 + CHAIN_DELTA, lo + 1)};
+        if (tag == POLYGLOT_TAG_RATIO) return {POLYGLOT_TAG_RATIO, pack(hi + 10 + CHAIN_DELTA, lo)};
+        return {POLYGLOT_TAG_PAIR, pack(static_cast<int32_t>(pay) + CHAIN_DELTA, 10)};
+    }
+};
+}  // namespace polyglot
+
+extern "C" __attribute__((export_name("cpp_hop")))
+int64_t cpp_hop(int32_t tag, int64_t pay) {
+    const polyglot::Tagged before{tag, pay};
+    const polyglot::Tagged after = before.transform();
+    wasm_enter(1, before.tag, before.pay, after.tag, after.pay);
+    const int64_t r_pay = wasm_next(after.tag, after.pay);
+    const int32_t r_tag = wasm_res_tag();
+    wasm_exit(1, r_tag, r_pay);
+    wasm_set_ret_tag(r_tag);
+    return r_pay;
+}
+`,
+
+  "src/rust_hop.rs": `// Compiled hermetically by Bazel (@rules_rust rustc 1.100 wasm32-unknown-unknown -> rust_hop.wasm).
+// Native Rust tagged union: enum PolyglotVal { Int(i64), Pair(i32, i32), Ratio(i32, i32) }
+#![no_std]
+
+enum PolyglotVal { Int(i64), Pair(i32, i32), Ratio(i32, i32) }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_hop(tag: i32, pay: i64) -> i64 {
+    let before = PolyglotVal::decode(tag, pay);
+    let after = match before {
+        PolyglotVal::Int(v)      => PolyglotVal::Ratio((v as i32).wrapping_mul(3).wrapping_sub(2), 2),
+        PolyglotVal::Pair(a, b)  => PolyglotVal::Ratio(a.wrapping_mul(3).wrapping_sub(2), b.wrapping_add(1)),
+        PolyglotVal::Ratio(n, d) => PolyglotVal::Int((n as i64).wrapping_mul(3).wrapping_sub(d as i64)),
+    };
+    let (a_tag, a_pay) = after.encode();
+    unsafe {
+        wasm_enter(2, tag, pay, a_tag, a_pay);
+        let r_pay = wasm_next(a_tag, a_pay);
+        let r_tag = wasm_res_tag();
+        wasm_exit(2, r_tag, r_pay);
+        wasm_set_ret_tag(r_tag);
+        r_pay
+    }
+}
+`,
+
+  "src/zig_hop.zig": `// Compiled hermetically by Bazel (@rules_zig zig 0.17 wasm32-freestanding -> zig_hop.wasm).
+// Native Zig tagged union: union(enum)
+const PolyglotVal = union(enum) {
+    int: i64,
+    pair: struct { a: i32, b: i32 },
+    ratio: struct { num: i32, den: i32 },
+};
+
+export fn zig_hop(tag: i32, pay: i64) i64 {
+    const before = PolyglotVal.decode(tag, pay);
+    const after: PolyglotVal = switch (before) {
+        .int => |v| .{ .pair = .{ .a = @truncate(v +% 7), .b = 7 } },
+        .pair => |p| .{ .pair = .{ .a = p.a +% 7, .b = p.b *% 2 } },
+        .ratio => |r| .{ .pair = .{ .a = r.num +% 7, .b = r.den } },
+    };
+    const enc = after.encode();
+    wasm_enter(3, tag, pay, enc.tag, enc.pay);
+    const r_pay = wasm_next(enc.tag, enc.pay);
+    const r_tag = wasm_res_tag();
+    wasm_exit(3, r_tag, r_pay);
+    wasm_set_ret_tag(r_tag);
+    return r_pay;
+}
+`,
+
+  "src/swift_hop.swift": `// Compiled hermetically by Bazel (Embedded Swift 6.4.2 -> swift_hop.wasm).
+// Native Swift enum with associated values.
+enum PolyglotVal {
+    case int(Builtin.Int64)
+    case pair(Builtin.Int32, Builtin.Int32)
+    case ratio(Builtin.Int32, Builtin.Int32)
+}
+
+@_expose(wasm, "swift_hop")
+public func swiftHop(_ tag: Builtin.Int32, _ pay: Builtin.Int64) -> Builtin.Int64 {
+    // Decodes (tag, pay) into PolyglotVal, switches on .int / .pair / .ratio,
+    // calls env.wasm_enter -> env.wasm_next -> env.wasm_exit.
+}
+`,
+
+  "src/go_hop.go": `// LIVE: editing this compiles with REAL Go 1.27 cmd/compile.wasm + cmd/link.wasm in-browser!
+package main
+
+import (
+\t"strconv"
+\t"syscall/js"
+)
+
+type PolyglotVal interface{ isPolyglotVal() }
+type IntVal struct{ V int64 }
+type PairVal struct{ A, B int32 }
+type RatioVal struct{ Num, Den int32 }
+
+func (IntVal) isPolyglotVal()   {}
+func (PairVal) isPolyglotVal()  {}
+func (RatioVal) isPolyglotVal() {}
+
+func transform(v PolyglotVal) PolyglotVal {
+\tswitch x := v.(type) {
+\tcase IntVal:
+\t\treturn PairVal{A: int32(x.V + 13), B: 13}
+\tcase PairVal:
+\t\treturn IntVal{V: int64(x.A) + int64(x.B) + 13}
+\tcase RatioVal:
+\t\treturn PairVal{A: x.Num + 13, B: x.Den + 13}
+\tdefault:
+\t\treturn v
+\t}
+}
+
+func decode(tag int, pay int64) PolyglotVal {
+\tu := uint64(pay)
+\thi, lo := int32(u>>32), int32(u)
+\tswitch tag {
+\tcase 1:
+\t\treturn PairVal{A: hi, B: lo}
+\tcase 2:
+\t\treturn RatioVal{Num: hi, Den: lo}
+\tdefault:
+\t\treturn IntVal{V: pay}
+\t}
+}
+
+func encode(v PolyglotVal) (int, int64) {
+\tswitch x := v.(type) {
+\tcase PairVal:
+\t\treturn 1, int64((uint64(uint32(x.A)) << 32) | uint64(uint32(x.B)))
+\tcase RatioVal:
+\t\treturn 2, int64((uint64(uint32(x.Num)) << 32) | uint64(uint32(x.Den)))
+\tcase IntVal:
+\t\treturn 0, x.V
+\tdefault:
+\t\treturn 0, 0
+\t}
+}
+
+func main() {
+\thop := js.FuncOf(func(this js.Value, args []js.Value) any {
+\t\tbTag := args[0].Int()
+\t\tbPay, _ := strconv.ParseInt(args[1].String(), 10, 64)
+\t\taTag, aPay := encode(transform(decode(bTag, bPay)))
+\t\tjs.Global().Call("wasmEnterTagged", 5, bTag, strconv.FormatInt(bPay, 10), aTag, strconv.FormatInt(aPay, 10))
+\t\tresObj := js.Global().Call("wasmNextTagged", aTag, strconv.FormatInt(aPay, 10))
+\t\tjs.Global().Call("wasmExitTagged", 5, resObj.Get("tag").Int(), resObj.Get("pay").String())
+\t\treturn resObj
+\t})
+\tjs.Global().Set("polyglotGoHop", hop)
+\tif ready := js.Global().Get("onGoHopReady"); ready.Type() == js.TypeFunction {
+\t\tready.Invoke()
+\t}
+\tselect {}
+}
+`,
+
+  "src/py_hop.py": `# LIVE: runs in real CPython WebAssembly (Pyodide) with structural pattern matching.
+# Available types from glue/py_chain_bridge.py: IntVal(value), PairVal(a, b), RatioVal(num, den)
+def transform(v):
+    match v:
+        case IntVal(x):      return RatioVal(x * 2 + 17, 3)
+        case PairVal(a, b):  return RatioVal(a + b + 17, 3)
+        case RatioVal(n, d): return IntVal(n * 2 + d + 17)
+`,
+
+  "src/js_hop.mjs": `// LIVE: runs natively in the browser JS engine.
+// Discriminated union: { tag: "int", value } | { tag: "pair", a, b } | { tag: "ratio", num, den }
+function transform(v) {
+  if (v.tag === "pair")  return { tag: "pair", a: (v.a + 23) | 0, b: v.b };
+  if (v.tag === "ratio") return { tag: "ratio", num: (v.num + 23) | 0, den: v.den };
+  return { tag: "int", value: v.value + 23n };
+}
+`,
+
+  "src/PolyglotHop.java": `// LIVE: compiled with real OpenJDK 27 javac and executed in HotSpot Zero VM!
+// Idiomatic Java 27 Algebraic Data Type: sealed interface + records + pattern-matching switch.
+public class PolyglotHop {
+    public sealed interface PolyglotVal permits IntVal, PairVal, RatioVal {}
+    public record IntVal(long value) implements PolyglotVal {}
+    public record PairVal(int a, int b) implements PolyglotVal {}
+    public record RatioVal(int num, int den) implements PolyglotVal {}
+
+    public static PolyglotVal transform(PolyglotVal v) {
+        return switch (v) {
+            case IntVal(long x)         -> new IntVal(x * 2L + 29L);
+            case PairVal(int a, int b)  -> new IntVal((long) a + (long) b + 29L);
+            case RatioVal(int n, int d) -> new IntVal((long) n * 2L + (long) d + 29L);
+        };
+    }
+}
+`,
+};
+
+export const IDE_TEMPLATES = {
+  fib: {
+    id: "fib",
+    label: "Fibonacci Ring",
+    defaultCommand: "bazel run //:polyglot_fib -- 10",
+    githubUrl: "https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib",
+    files: WORKSPACE_FILES,
+    openTabs: ["BUILD.bazel", "src/cpp_fib.cc", "glue/wasm_imports.js", "abi/fib_abi.h"],
+    active: "src/cpp_fib.cc",
+    srcOrder: [
+      "src/c_fib.c", "src/cpp_fib.cc", "src/js_fib.mjs", "src/rust_fib.rs",
+      "src/zig_fib.zig", "src/swift_fib.swift", "src/go_fib.go", "src/py_fib.py", "src/JavaFib.java",
+    ],
+  },
+  chain: {
+    id: "chain",
+    label: "Tagged-Union Chain",
+    defaultCommand: "bazel run //:polyglot_chain -- --value=1",
+    githubUrl: "https://github.com/uhvesta/rewrite-a-week/tree/main/chain",
+    files: CHAIN_WORKSPACE_FILES,
+    openTabs: ["BUILD.bazel", "src/c_hop.c", "src/py_hop.py", "src/PolyglotHop.java"],
+    active: "src/c_hop.c",
+    srcOrder: [
+      "src/js_hop.mjs", "src/cpp_hop.cc", "src/rust_hop.rs", "src/zig_hop.zig",
+      "src/swift_hop.swift", "src/go_hop.go", "src/c_hop.c", "src/py_hop.py", "src/PolyglotHop.java",
+    ],
   },
 };

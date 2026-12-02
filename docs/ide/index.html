@@ -13,13 +13,20 @@
       <div class="vsc-title-left">
         <a class="vsc-back" href="../" title="Back to docs">←</a>
         <span class="vsc-title">polyglot-bazel</span>
+        <select class="vsc-select" id="tpl-select" aria-label="Workspace template">
+          <option value="fib">Fibonacci Ring</option>
+          <option value="chain">Tagged-Union Chain</option>
+        </select>
       </div>
       <div class="vsc-title-right">
-        <label class="vsc-arg" title="Input n for bazel run //:polyglot_fib -- n">
-          <span id="entry-label">c_fib(</span><input type="number" id="fib-n" value="10" min="0" max="50" aria-label="n"><span>)</span>
-        </label>
-        <button type="button" class="vsc-run-btn" id="btn-run" title="Run (Cmd/Ctrl+Enter)">▶ Run</button>
-        <a class="vsc-link" href="https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib" target="_blank" rel="noopener">GitHub ↗</a>
+        <form class="vsc-run-form" id="run-form">
+          <span class="vsc-run-box" title="Edit Bazel command or args and press Enter or ▶ Run">
+            <span class="vsc-run-dollar">$</span>
+            <input type="text" id="run-cmd" value="bazel run //:polyglot_fib -- 10" autocomplete="off" spellcheck="false" aria-label="Run command">
+          </span>
+          <button type="submit" class="vsc-run-btn" id="btn-run" title="Run (Cmd/Ctrl+Enter)">▶ Run</button>
+        </form>
+        <a class="vsc-link" id="gh-link" href="https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib" target="_blank" rel="noopener">GitHub ↗</a>
       </div>
     </header>
 
@@ -27,7 +34,13 @@
     <div class="vsc-workbench">
       <!-- Left File Tree -->
       <aside class="vsc-sidebar" id="vsc-sidebar" aria-label="Explorer">
-        <div class="vsc-side-head">EXPLORER</div>
+        <div class="vsc-side-head">
+          <span>EXPLORER</span>
+          <button type="button" class="vsc-icon-btn" id="btn-new-file" title="New File… (e.g. src/helper.c, src/util.py, src/Helper.java)">+</button>
+        </div>
+        <div class="vsc-newfile" id="newfile-row" hidden>
+          <input type="text" id="newfile-input" placeholder="src/helper.c" autocomplete="off" spellcheck="false" aria-label="New file path">
+        </div>
         <div class="vsc-tree" id="vsc-tree"></div>
       </aside>
 

@@ -50,6 +50,7 @@ function tokenizeStarlark(src) {
       while (i < src.length && /[a-zA-Z0-9_]/.test(src[i])) id += src[i++];
       if (id === "True") tokens.push({ type: "bool", value: true, line });
       else if (id === "False") tokens.push({ type: "bool", value: false, line });
+      else if (id === "None") tokens.push({ type: "null", value: null, line });
       else tokens.push({ type: "id", value: id, line });
       continue;
     }
@@ -83,7 +84,7 @@ export function evaluateBuildBazel(buildSrc, workspaceFiles) {
   function parseValue() {
     const t = peek();
     if (!t) throw new Error("BUILD.bazel: unexpected EOF while parsing value");
-    if (t.type === "str" || t.type === "num" || t.type === "bool") { next(); return t.value; }
+    if (t.type === "str" || t.type === "num" || t.type === "bool" || t.type === "null") { next(); return t.value; }
     if (t.type === "id") {
       next();
       if (t.value in vars) return vars[t.value];
@@ -189,47 +190,88 @@ export function evaluateBuildBazel(buildSrc, workspaceFiles) {
     throw new Error("BUILD.bazel: missing a 'polyglot_binary(...)' target");
   }
 
+  const mode = bin.attrs.mode || (Array.isArray(bin.attrs.chain) ? "chain" : "fib");
+  const isChain = mode === "chain";
+
   const findByRule = (rule, pred) => [...targets.values()].find((t) => t.rule === rule && (!pred || pred(t)));
-  const cT = findByRule("cc_wasm_library", (t) => (t.attrs.srcs || []).some((s) => s.endsWith(".c")));
   const cppT = findByRule("cc_wasm_library", (t) => (t.attrs.srcs || []).some((s) => s.endsWith(".cc") || s.endsWith(".cpp")));
+  const cT = findByRule("cc_wasm_library", (t) => t !== cppT && (t.attrs.srcs || []).some((s) => s.endsWith(".c")));
   const goT = findByRule("go_wasm_binary");
   const pyT = findByRule("py_wasm_library");
   const jsT = findByRule("js_library");
   const javaT = findByRule("java_wasm_library");
 
+  const reqSrcs = (t) => {
+    if (!Array.isArray(t.attrs.srcs) || t.attrs.srcs.length === 0) {
+      throw new Error(`BUILD.bazel:${t.line}: target '//:${t.attrs.name}' requires a non-empty 'srcs' list`);
+    }
+    return t.attrs.srcs;
+  };
+
   const defaultCopts = ["-Os"];
   const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
   const plan = {
+    mode,
     binaryName: bin.attrs.name,
-    entry: bin.attrs.entry || "c_fib",
+    entry: bin.attrs.entry || (isChain ? "chain" : "c_fib"),
     defaultN: Number.isInteger(bin.attrs.default_n) ? bin.attrs.default_n : 10,
-    glue: bin.attrs.glue || "glue/wasm_imports.js",
-    c: cT ? {
-      name: cT.attrs.name,
-      src: cT.attrs.srcs[0],
-      hdrs: cT.attrs.hdrs || [],
-      copts: cT.attrs.copts || defaultCopts,
-      customCopts: !sameList(cT.attrs.copts || defaultCopts, defaultCopts),
-      exports: cT.attrs.exports || ["c_fib"],
-    } : null,
-    cpp: cppT ? {
-      name: cppT.attrs.name,
-      src: cppT.attrs.srcs[0],
-      hdrs: cppT.attrs.hdrs || [],
-      copts: cppT.attrs.copts || defaultCopts,
-      customCopts: !sameList(cppT.attrs.copts || defaultCopts, defaultCopts),
-      exports: cppT.attrs.exports || ["cpp_fib"],
-    } : null,
-    go: goT ? { name: goT.attrs.name, src: goT.attrs.srcs[0] } : null,
-    py: pyT ? { name: pyT.attrs.name, src: pyT.attrs.srcs[0], bridge: pyT.attrs.bridge || "glue/py_bridge.py" } : null,
-    js: jsT ? { name: jsT.attrs.name, src: jsT.attrs.srcs[0] } : null,
-    java: javaT ? {
-      name: javaT.attrs.name,
-      src: javaT.attrs.srcs[0],
-      driver: javaT.attrs.driver || "glue/PolyglotDriver.java",
-      javacopts: javaT.attrs.javacopts || [],
-    } : null,
+    defaultValue: bin.attrs.default_value !== undefined ? bin.attrs.default_value : 1,
+    chain: Array.isArray(bin.attrs.chain)
+      ? bin.attrs.chain
+      : ["js", "cpp", "rust", "zig", "swift", "go", "c", "py", "java"],
+    glue: bin.attrs.glue || (isChain ? null : "glue/wasm_imports.js"),
+    c: cT ? (() => {
+      const srcs = reqSrcs(cT);
+      return {
+        name: cT.attrs.name,
+        src: srcs[0],
+        srcs,
+        hdrs: cT.attrs.hdrs || [],
+        copts: cT.attrs.copts || defaultCopts,
+        customCopts: !sameList(cT.attrs.copts || defaultCopts, defaultCopts),
+        exports: cT.attrs.exports || [isChain ? "c_hop" : "c_fib"],
+      };
+    })() : null,
+    cpp: cppT ? (() => {
+      const srcs = reqSrcs(cppT);
+      return {
+        name: cppT.attrs.name,
+        src: srcs[0],
+        srcs,
+        hdrs: cppT.attrs.hdrs || [],
+        copts: cppT.attrs.copts || defaultCopts,
+        customCopts: !sameList(cppT.attrs.copts || defaultCopts, defaultCopts),
+        exports: cppT.attrs.exports || [isChain ? "cpp_hop" : "cpp_fib"],
+      };
+    })() : null,
+    go: goT ? (() => {
+      const srcs = reqSrcs(goT);
+      return { name: goT.attrs.name, src: srcs[0], srcs };
+    })() : null,
+    py: pyT ? (() => {
+      const srcs = reqSrcs(pyT);
+      return {
+        name: pyT.attrs.name,
+        src: srcs[0],
+        srcs,
+        bridge: pyT.attrs.bridge || (isChain ? "glue/py_chain_bridge.py" : "glue/py_bridge.py"),
+      };
+    })() : null,
+    js: jsT ? (() => {
+      const srcs = reqSrcs(jsT);
+      return { name: jsT.attrs.name, src: srcs[0], srcs };
+    })() : null,
+    java: javaT ? (() => {
+      const srcs = reqSrcs(javaT);
+      return {
+        name: javaT.attrs.name,
+        src: srcs[0],
+        srcs,
+        driver: javaT.attrs.driver || "glue/PolyglotDriver.java",
+        javacopts: javaT.attrs.javacopts || [],
+      };
+    })() : null,
   };
 
   return {

@@ -1,6 +1,6 @@
 // Minimal, uncluttered VS Code Remote IDE powered by Monaco Editor + in-browser Bazel + real WASM toolchains.
 import { evaluateBuildBazel } from "./bazel_browser.js";
-import { WORKSPACE_FILES } from "./workspace_files.js";
+import { IDE_TEMPLATES } from "./workspace_files.js";
 
 const MONACO_BASE = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/";
 const PLAYGROUND_URL = (name) => new URL(`../playground/${name}`, import.meta.url).href;
@@ -45,6 +45,8 @@ const FILE_INFO = {
   c:     { monaco: "c",          label: "C",          color: "#8b949e" },
   h:     { monaco: "c",          label: "C Header",   color: "#607d8b" },
   cc:    { monaco: "cpp",        label: "C++",        color: "#f34b7d" },
+  cpp:   { monaco: "cpp",        label: "C++",        color: "#f34b7d" },
+  hpp:   { monaco: "cpp",        label: "C++ Header", color: "#f34b7d" },
   rs:    { monaco: "rust",       label: "Rust",       color: "#dea584" },
   zig:   { monaco: "cpp",        label: "Zig",        color: "#ec915c" },
   swift: { monaco: "swift",      label: "Swift",      color: "#f05138" },
@@ -62,9 +64,25 @@ function fileInfo(path) {
   return FILE_INFO[ext] || { monaco: "plaintext", label: "Plain Text", color: "#858585" };
 }
 
+function starterContentFor(path) {
+  const base = path.split("/").pop();
+  const ext = base.includes(".") ? base.split(".").pop().toLowerCase() : "";
+  const stem = base.replace(/\.[^.]+$/, "");
+  if (ext === "h" || ext === "hpp") {
+    const guard = path.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+    return `#ifndef ${guard}\n#define ${guard}\n\n#include <stdint.h>\n\n\n#endif  // ${guard}\n`;
+  }
+  if (ext === "c" || ext === "cc" || ext === "cpp") return `#include <stdint.h>\n\n`;
+  if (ext === "go") return `package main\n\n`;
+  if (ext === "py") return `# Helper module imported by Python target\n\n`;
+  if (ext === "java") return `public final class ${stem || "Helper"} {\n    \n}\n`;
+  if (ext === "js" || ext === "mjs") return `// Helper JavaScript module\n\n`;
+  return "";
+}
+
 // Cross-language FFI call-site jump rules inside Monaco
 const FFI_CALLS = [
-  { re: /#include\s+"abi\/fib_abi\.h"/g,                 target: "abi/fib_abi.h" },
+  { re: /#include\s+"([^"]+)"/g,                         target: null },
   { re: /\bcpp_fib\s*\([^)\n]*\)/g,                      target: "src/cpp_fib.cc" },
   { re: /\bjs_fib\s*\([^)\n]*\)/g,                       target: "src/js_fib.mjs" },
   { re: /\brust_fib\s*\([^)\n]*\)/g,                     target: "src/rust_fib.rs" },
@@ -77,6 +95,7 @@ const FFI_CALLS = [
   { re: /js\.wasmJavaFib\s*\([^)\n]*\)/g,                target: "glue/PolyglotDriver.java" },
   { re: /PolyglotDriver\.callCFib\s*\([^)\n]*\)/g,       target: "glue/PolyglotDriver.java" },
   { re: /JavaFib\.fib\s*\([^)\n]*\)/g,                   target: "src/JavaFib.java" },
+  { re: /PolyglotHop\.transform\s*\([^)\n]*\)/g,         target: "src/PolyglotHop.java" },
   { re: /rt\.callCpp\s*\([^)\n]*\)/g,                    target: "src/cpp_fib.cc" },
   { re: /rt\.callJs\s*\([^)\n]*\)/g,                     target: "src/js_fib.mjs" },
   { re: /rt\.callRust\s*\([^)\n]*\)/g,                   target: "src/rust_fib.rs" },
@@ -87,8 +106,9 @@ const FFI_CALLS = [
 ];
 
 const RING_NAMES = ["C", "C++", "JavaScript", "Rust", "Zig", "Swift", "Go", "Python", "Java"];
+const CHAIN_NAMES = ["C", "C++", "Rust", "Zig", "Swift", "Go", "Python", "JavaScript", "Java"];
 
-// --- Real Browser WASM Runner (reuses ../playground/worker.js + ../playground/jvm_worker.js)
+// Minimal stub classes for the inactive Java mode when compiling with OpenJDK 27 javac
 const DEFAULT_JAVA_HOP = `public final class PolyglotHop {
     public sealed interface PolyglotVal permits IntVal, PairVal, RatioVal {}
     public record IntVal(long value) implements PolyglotVal {}
@@ -97,6 +117,12 @@ const DEFAULT_JAVA_HOP = `public final class PolyglotHop {
     public static PolyglotVal transform(PolyglotVal v) { return v; }
 }`;
 
+const DEFAULT_JAVA_FIB = `public final class JavaFib {
+    public record FibResult(int value, int calls) {}
+    public static FibResult fib(int n) { return new FibResult(n, 1); }
+}`;
+
+// --- Real Browser WASM Runner (reuses ../playground/worker.js + ../playground/jvm_worker.js)
 const BazelRunner = {
   worker: null,
   jvmWorker: null,
@@ -117,7 +143,7 @@ const BazelRunner = {
     }
   },
 
-  async ensureJvmAttached({ javaFibSource, driverSource, javacopts }, id, onMessage) {
+  async ensureJvmAttached({ javaSource, javaFibSource, driverSource, javacopts, extraJavaFiles }, id, onMessage) {
     if (!self.crossOriginIsolated) {
       throw new Error("OpenJDK 27 WebAssembly requires SharedArrayBuffer — reload once to activate isolation.");
     }
@@ -153,28 +179,46 @@ const BazelRunner = {
       };
       this.jvmWorker.addEventListener("message", onMsg);
       this.jvmWorker.postMessage({
-        type: "prepare", id, javaSource: DEFAULT_JAVA_HOP, javaFibSource, driverSource, javacopts,
+        type: "prepare",
+        id,
+        javaSource: javaSource || DEFAULT_JAVA_HOP,
+        javaFibSource: javaFibSource || DEFAULT_JAVA_FIB,
+        driverSource,
+        javacopts,
+        extraJavaFiles,
       });
     });
   },
 
-  startWorkspace({ n, plan, files, dirty, needsJvm }, onMessage) {
+  startWorkspace({ n, initialValue, chainOverride, plan, files, dirty, needsJvm }, onMessage) {
     const id = this.nextId++;
     (async () => {
       try {
         await this.ensureWorkers();
         let jvmBuildMs = 0;
         if (needsJvm && plan.java) {
-          onMessage({ type: "bazel_log", line: `[jvm] Compiling //:${plan.java.name} (${plan.java.src} + ${plan.java.driver}) with @openjdk27//javac` });
+          const javaSrcs = plan.java.srcs && plan.java.srcs.length ? plan.java.srcs : [plan.java.src];
+          const primaryName = plan.mode === "chain" ? "PolyglotHop.java" : "JavaFib.java";
+          const primaryPath = javaSrcs.find((p) => p.split("/").pop() === primaryName) || javaSrcs[0];
+          const extraJavaFiles = {};
+          for (const p of javaSrcs) {
+            if (p !== primaryPath) extraJavaFiles[p.split("/").pop()] = files[p];
+          }
+          onMessage({
+            type: "bazel_log",
+            line: `[jvm] Compiling //:${plan.java.name} (${javaSrcs.join(", ")} + ${plan.java.driver}) with @openjdk27//javac`,
+          });
           const prep = await this.ensureJvmAttached({
-            javaFibSource: files[plan.java.src],
+            javaSource: plan.mode === "chain" ? files[primaryPath] : DEFAULT_JAVA_HOP,
+            javaFibSource: plan.mode === "chain" ? DEFAULT_JAVA_FIB : files[primaryPath],
             driverSource: files[plan.java.driver],
             javacopts: plan.java.javacopts,
+            extraJavaFiles,
           }, id, onMessage);
           jvmBuildMs = prep.buildMs || 0;
         }
         this.handlers.set(id, (msg) => {
-          if (msg.type === "done_workspace") {
+          if (msg.type === "done_workspace" || msg.type === "done_workspace_chain") {
             msg.buildMs = (msg.buildMs || 0) + jvmBuildMs;
             this.handlers.delete(id);
           } else if (msg.type === "error") {
@@ -182,7 +226,16 @@ const BazelRunner = {
           }
           onMessage(msg);
         });
-        this.worker.postMessage({ type: "run_workspace", id, n, plan, files, dirty });
+        this.worker.postMessage({
+          type: "run_workspace",
+          id,
+          n,
+          initialValue,
+          chainOverride,
+          plan,
+          files,
+          dirty,
+        });
       } catch (err) {
         onMessage({ type: "error", message: String((err && err.message) || err) });
       }
@@ -214,32 +267,43 @@ function buildDirTree(paths) {
   return root;
 }
 
+function escapeAttr(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function formatDefaultRunCommand(plan) {
+  if (plan.mode === "chain") {
+    return `bazel run //:${plan.binaryName} -- --value=${plan.defaultValue ?? 1}`;
+  }
+  return `bazel run //:${plan.binaryName} -- ${plan.defaultN ?? 10}`;
+}
+
 async function boot() {
   ensureCrossOriginIsolation();
   const $ = (id) => document.getElementById(id);
-
   const monaco = await loadMonaco();
 
-  const files = { ...WORKSPACE_FILES };
-  const allPaths = Object.keys(files).sort();
+  let currentTpl = IDE_TEMPLATES.fib;
+  let baseFiles = {};
+  let allPaths = [];
   const models = new Map();
-  for (const p of allPaths) {
-    models.set(p, monaco.editor.createModel(files[p], fileInfo(p).monaco, monaco.Uri.parse(`file:///${p}`)));
-  }
-
-  const expandedDirs = new Set(["abi", "glue", "src"]);
-  let openTabs = ["BUILD.bazel", "src/cpp_fib.cc", "glue/wasm_imports.js", "abi/fib_abi.h"];
-  let activePath = "src/cpp_fib.cc";
+  let userFiles = new Set();
+  let expandedDirs = new Set(["abi", "glue", "src"]);
+  let openTabs = [];
+  let activePath = "";
   let runningId = null;
   let ffiDecoIds = [];
   let activeLinkRanges = [];
+  let lastAutoCmd = "";
+  let uriEpoch = 0;
 
-  const isDirty = (p) => models.get(p).getValue() !== WORKSPACE_FILES[p];
+  const isDirty = (p) => userFiles.has(p) || (models.has(p) && models.get(p).getValue() !== baseFiles[p]);
+  const anyDirty = (list) => (list || []).some((p) => isDirty(p));
   const snapshotFiles = () => Object.fromEntries(allPaths.map((p) => [p, models.get(p).getValue()]));
 
   // Create real VS Code Monaco Editor
   const editor = monaco.editor.create($("vsc-editor"), {
-    model: models.get(activePath),
+    model: null,
     theme: "vs-dark",
     automaticLayout: true,
     fontSize: 13,
@@ -273,7 +337,8 @@ async function boot() {
         rule.re.lastIndex = 0;
         let m;
         while ((m = rule.re.exec(text)) !== null) {
-          const target = rule.target || m[1];
+          let target = rule.target || m[1];
+          if (target && !models.has(target) && models.has(`src/${target}`)) target = `src/${target}`;
           if (!target || target === activePath || !models.has(target)) continue;
           const before = text.slice(0, m.index);
           if (/\b(?:uint64_t|int64_t|int32_t|void|FibResult|public\s+static)\s+$/.test(before)) continue;
@@ -285,7 +350,7 @@ async function boot() {
             range,
             options: {
               inlineClassName: "vsc-ffi-call",
-              hoverMessage: { value: `**Cross-language FFI call** → \`${target}\` *(Cmd/Ctrl+Click to open)*` },
+              hoverMessage: { value: `**Jump to** \`${target}\` *(Cmd/Ctrl+Click)*` },
             },
           });
         }
@@ -295,7 +360,6 @@ async function boot() {
     ffiDecoIds = editor.deltaDecorations(ffiDecoIds, decos);
   }
 
-  // Cmd/Ctrl+Click (or normal click with Cmd/Ctrl) on any underlined FFI call jumps straight to the target file!
   editor.onMouseDown((e) => {
     if (!e.target.position) return;
     if (!(e.event.metaKey || e.event.ctrlKey)) return;
@@ -317,13 +381,20 @@ async function boot() {
     updateCallsiteDecorations();
   });
 
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => triggerRun());
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runFromTopBar());
 
   function syncFromBazel() {
+    const buildModel = models.get("BUILD.bazel");
+    if (!buildModel) return;
     try {
-      const { plan } = evaluateBuildBazel(models.get("BUILD.bazel").getValue(), snapshotFiles());
-      $("entry-label").textContent = `${plan.entry}(`;
+      const { plan } = evaluateBuildBazel(buildModel.getValue(), snapshotFiles());
       $("sb-target").textContent = `//:${plan.binaryName}`;
+      const nextAuto = formatDefaultRunCommand(plan);
+      const runInput = $("run-cmd");
+      if (!runInput.value.trim() || runInput.value.trim() === lastAutoCmd) {
+        runInput.value = nextAuto;
+      }
+      lastAutoCmd = nextAuto;
     } catch {}
   }
 
@@ -351,8 +422,8 @@ async function boot() {
     openTabs.splice(idx, 1);
     if (activePath === path) {
       activePath = openTabs[Math.max(0, idx - 1)] || openTabs[0] || allPaths[0];
-      if (!openTabs.includes(activePath)) openTabs.push(activePath);
-      openFile(activePath);
+      if (activePath && !openTabs.includes(activePath)) openTabs.push(activePath);
+      if (activePath) openFile(activePath);
     } else {
       renderTabs();
     }
@@ -363,11 +434,12 @@ async function boot() {
       const info = fileInfo(p);
       const name = p.split("/").pop();
       const dirty = isDirty(p);
+      const ep = escapeAttr(p);
       return `
-        <div class="vsc-tab ${p === activePath ? "is-active" : ""}" data-tab="${p}" title="${p}">
+        <div class="vsc-tab ${p === activePath ? "is-active" : ""}" data-tab="${ep}" title="${ep}">
           <span class="vsc-dot" style="background:${info.color}"></span>
-          <span>${name}${dirty ? " ●" : ""}</span>
-          <button type="button" class="vsc-tab-x" data-close="${p}" aria-label="Close">×</button>
+          <span>${escapeAttr(name)}${dirty ? " ●" : ""}</span>
+          <button type="button" class="vsc-tab-x" data-close="${ep}" aria-label="Close">×</button>
         </div>`;
     }).join("");
   }
@@ -375,35 +447,41 @@ async function boot() {
   function renderTree() {
     const rootNode = buildDirTree(allPaths);
     const dirOrder = { abi: 0, glue: 1, src: 2 };
-    const srcOrder = ["src/c_fib.c", "src/cpp_fib.cc", "src/js_fib.mjs", "src/rust_fib.rs", "src/zig_fib.zig", "src/swift_fib.swift", "src/go_fib.go", "src/py_fib.py", "src/JavaFib.java"];
+    const srcOrder = currentTpl.srcOrder || [];
     const out = [];
 
     const emitFile = (f, depth) => {
       const info = fileInfo(f.path);
       const pad = 22 + depth * 12;
+      const canDelete = userFiles.has(f.path) && f.path !== "BUILD.bazel";
+      const ep = escapeAttr(f.path);
       out.push(`
-        <button type="button" class="vsc-file ${f.path === activePath ? "is-active" : ""}" data-file="${f.path}" style="padding-left:${pad}px" title="${f.path}">
+        <div class="vsc-file ${f.path === activePath ? "is-active" : ""}" data-file="${ep}" style="padding-left:${pad}px" title="${ep}" role="button" tabindex="0">
           <span class="vsc-dot" style="background:${info.color}"></span>
-          <span class="vsc-fname">${f.name}</span>
-          ${isDirty(f.path) ? `<span class="vsc-dirty">●</span>` : ""}
-        </button>`);
+          <span class="vsc-fname">${escapeAttr(f.name)}</span>
+          ${isDirty(f.path) ? `<span class="vsc-dirty" title="Modified">●</span>` : ""}
+          ${canDelete ? `<button type="button" class="vsc-del-btn" data-del="${ep}" title="Delete ${ep}" aria-label="Delete ${ep}">×</button>` : ""}
+        </div>`);
     };
 
     const walk = (node, depth) => {
       const sortedFiles = [...node.files].sort((a, b) => {
         if (depth === 0) return a.name === "BUILD.bazel" ? -1 : b.name === "BUILD.bazel" ? 1 : a.name.localeCompare(b.name);
         const ia = srcOrder.indexOf(a.path), ib = srcOrder.indexOf(b.path);
-        return ia !== -1 && ib !== -1 ? ia - ib : a.name.localeCompare(b.name);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.name.localeCompare(b.name);
       });
       if (depth === 0) sortedFiles.forEach((f) => emitFile(f, depth));
 
-      const dirs = [...node.dirs.values()].sort((a, b) => (dirOrder[a.name] ?? 9) - (dirOrder[b.name] ?? 9));
+      const dirs = [...node.dirs.values()].sort((a, b) => (dirOrder[a.name] ?? 9) - (dirOrder[b.name] ?? 9) || a.name.localeCompare(b.name));
       for (const d of dirs) {
         const isOpen = expandedDirs.has(d.path);
         out.push(`
-          <button type="button" class="vsc-dir" data-dir="${d.path}" style="padding-left:${10 + depth * 12}px">
+          <button type="button" class="vsc-dir" data-dir="${escapeAttr(d.path)}" style="padding-left:${10 + depth * 12}px">
             <span class="vsc-chev">${isOpen ? "▾" : "▸"}</span>
-            <span>${d.name}</span>
+            <span>${escapeAttr(d.name)}</span>
           </button>`);
         if (isOpen) walk(d, depth + 1);
       }
@@ -431,58 +509,187 @@ async function boot() {
     out.scrollTop = out.scrollHeight;
   }
 
-  function triggerRun(overrideN) {
-    const btn = $("btn-run");
-    if (runningId !== null) {
-      BazelRunner.kill();
-      runningId = null;
-      btn.textContent = "▶ Run";
-      btn.classList.remove("is-running");
-      setStatus("Stopped", "error");
-      logOut("^C Stopped.");
-      return;
+  function stopRunning() {
+    if (runningId === null) return;
+    BazelRunner.kill();
+    runningId = null;
+    $("btn-run").textContent = "▶ Run";
+    $("btn-run").classList.remove("is-running");
+    setStatus("Stopped", "error");
+    logOut("^C Stopped.");
+  }
+
+  function createNewFile(rawPath) {
+    const clean = String(rawPath || "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^(?:\.\/|\/)+/, "")
+      .replace(/\/+/g, "/");
+    if (!clean || clean.endsWith("/") || clean.split("/").some((seg) => !seg || seg === "." || seg === "..")) {
+      setStatus("Invalid file path (e.g. src/helper.c, src/util.py, src/Helper.java)", "error");
+      return false;
+    }
+    if (models.has(clean)) {
+      openFile(clean);
+      setStatus(`Opened existing ${clean}`, "");
+      return true;
+    }
+    const content = starterContentFor(clean);
+    const uri = monaco.Uri.parse(`file:///ws${uriEpoch}/${clean}`);
+    models.set(clean, monaco.editor.createModel(content, fileInfo(clean).monaco, uri));
+    allPaths.push(clean);
+    allPaths.sort();
+    userFiles.add(clean);
+    openFile(clean);
+    setStatus(`Created ${clean}`, "ok");
+    return true;
+  }
+
+  function deleteUserFile(path) {
+    if (!path || path === "BUILD.bazel" || !userFiles.has(path)) return;
+    userFiles.delete(path);
+    allPaths = allPaths.filter((p) => p !== path);
+    const model = models.get(path);
+    if (openTabs.includes(path)) {
+      closeTab(path);
+    }
+    models.delete(path);
+    if (model) model.dispose();
+    renderTabs();
+    renderTree();
+    syncFromBazel();
+    setStatus(`Deleted ${path}`, "");
+  }
+
+  function loadTemplate(tplId) {
+    if (runningId !== null) stopRunning();
+    currentTpl = IDE_TEMPLATES[tplId] || IDE_TEMPLATES.fib;
+    uriEpoch++;
+
+    editor.setModel(null);
+    for (const m of models.values()) m.dispose();
+    models.clear();
+
+    baseFiles = { ...currentTpl.files };
+    allPaths = Object.keys(baseFiles).sort();
+    userFiles = new Set();
+    expandedDirs = new Set(["abi", "glue", "src"]);
+
+    for (const p of allPaths) {
+      const uri = monaco.Uri.parse(`file:///ws${uriEpoch}/${p}`);
+      models.set(p, monaco.editor.createModel(baseFiles[p], fileInfo(p).monaco, uri));
     }
 
+    openTabs = currentTpl.openTabs.filter((p) => models.has(p));
+    activePath = models.has(currentTpl.active) ? currentTpl.active : allPaths[0];
+
+    $("tpl-select").value = currentTpl.id;
+    $("gh-link").href = currentTpl.githubUrl;
+    $("run-cmd").value = currentTpl.defaultCommand;
+    lastAutoCmd = currentTpl.defaultCommand;
+    $("term-input").placeholder = `${currentTpl.defaultCommand} | bazel query //... | bazel clean`;
+    $("vsc-output").textContent = `$ ${currentTpl.defaultCommand}\nReady (${currentTpl.label}). Edit files or add new ones with +, then press ▶ Run (or Cmd/Ctrl+Enter).\n`;
+    setStatus("");
+
+    syncFromBazel();
+    openFile(activePath);
+  }
+
+  function parseRunArgs(rawCmd, plan) {
+    const afterSep = rawCmd.includes("--") ? rawCmd.slice(rawCmd.indexOf("--") + 2).trim() : "";
+    const argStr = afterSep || rawCmd.replace(/^bazel\s+run\s+\S+\s*/i, "").trim();
+
+    if (plan.mode === "chain") {
+      let val = plan.defaultValue ?? 1;
+      const mVal = argStr.match(/--value(?:=|\s+)(-?\d+)/i) || argStr.match(/(?:^|\s)(-?\d+)(?:\s|$)/);
+      if (mVal) val = mVal[1];
+
+      let chainOverride = null;
+      const mChain = argStr.match(/--chain(?:=|\s+)([a-z0-9_+,.-]+)/i);
+      if (mChain) {
+        chainOverride = mChain[1].split(",").map((s) => s.trim()).filter(Boolean);
+      }
+      return { initialValue: String(val), chainOverride };
+    }
+
+    let n = plan.defaultN ?? 10;
+    const mN = argStr.match(/--n(?:=|\s+)(\d+)/i) || argStr.match(/(?:^|\s)(\d+)(?:\s|$)/);
+    if (mN) n = Number(mN[1]);
+
+    let entryOverride = null;
+    const mEntry = argStr.match(/--entry(?:=|\s+)([a-z0-9_]+)/i);
+    if (mEntry) entryOverride = mEntry[1];
+
+    return { n, entryOverride };
+  }
+
+  function triggerWorkspaceRun(rawCmd) {
     const curFiles = snapshotFiles();
     let evaluated;
     try {
       evaluated = evaluateBuildBazel(curFiles["BUILD.bazel"], curFiles);
     } catch (err) {
       setStatus(err.message, "error");
-      logOut(`\n$ bazel run //:polyglot_fib\nERROR: ${err.message}`);
+      logOut(`\n$ ${rawCmd}\nERROR: ${err.message}`);
       return;
     }
 
     const { targets, plan } = evaluated;
-    const n = overrideN !== undefined ? overrideN : Number($("fib-n").value);
-    if (!Number.isInteger(n) || n < 0 || n > 50) {
-      setStatus("n must be an integer between 0 and 50", "error");
-      return;
-    }
-    $("fib-n").value = String(n);
-    $("entry-label").textContent = `${plan.entry}(`;
     $("sb-target").textContent = `//:${plan.binaryName}`;
 
+    const parsed = parseRunArgs(rawCmd, plan);
+    if (plan.mode !== "chain") {
+      if (!Number.isInteger(parsed.n) || parsed.n < 0 || parsed.n > 50) {
+        setStatus("n must be an integer between 0 and 50", "error");
+        logOut(`\n$ ${rawCmd}\nERROR: n must be an integer between 0 and 50`);
+        return;
+      }
+      if (parsed.entryOverride) plan.entry = parsed.entryOverride;
+    }
+
+    const btn = $("btn-run");
     btn.textContent = "■ Stop";
     btn.classList.add("is-running");
     setStatus(`Running //:${plan.binaryName}…`, "", -1);
-    logOut(`\n$ bazel run //:${plan.binaryName} -- ${n}`);
+    logOut(`\n$ ${rawCmd}`);
     logOut(`INFO: Analyzed //:${plan.binaryName} (${targets.length} targets from BUILD.bazel).`);
 
-    const entryOrder = ["c_fib", "cpp_fib", "js_fib", "rust_fib", "zig_fib", "swift_fib", "go_fib", "py_fib", "java_fib"];
-    const entryIdx = Math.max(0, entryOrder.indexOf(plan.entry));
-    const hopsToJava = (8 - entryIdx + 9) % 9;
-    const needsJvm = n > hopsToJava || plan.entry === "java_fib" || isDirty("src/JavaFib.java") || isDirty("glue/PolyglotDriver.java");
-
+    const anyHdrDirty = allPaths.some((p) => (p.endsWith(".h") || p.endsWith(".hpp")) && isDirty(p));
     const dirty = {
-      c: isDirty(plan.c?.src || "src/c_fib.c"),
-      cpp: isDirty(plan.cpp?.src || "src/cpp_fib.cc"),
-      abi: isDirty("abi/fib_abi.h"),
-      go: isDirty(plan.go?.src || "src/go_fib.go"),
+      c: anyDirty(plan.c?.srcs) || anyDirty(plan.c?.hdrs),
+      cpp: anyDirty(plan.cpp?.srcs) || anyDirty(plan.cpp?.hdrs),
+      abi: isDirty("abi/fib_abi.h") || isDirty("abi/chain_abi.h"),
+      hdrs: anyHdrDirty,
+      go: anyDirty(plan.go?.srcs),
     };
 
+    let needsJvm = false;
+    const javaSrcs = plan.java?.srcs || (plan.java?.src ? [plan.java.src] : []);
+    if (plan.mode === "chain") {
+      const chainItems = parsed.chainOverride || plan.chain || [];
+      needsJvm = chainItems.some((c) => c === 8 || String(c).toLowerCase() === "java");
+    } else {
+      const entryOrder = ["c_fib", "cpp_fib", "js_fib", "rust_fib", "zig_fib", "swift_fib", "go_fib", "py_fib", "java_fib"];
+      const entryIdx = Math.max(0, entryOrder.indexOf(plan.entry));
+      const hopsToJava = (8 - entryIdx + 9) % 9;
+      needsJvm =
+        parsed.n > hopsToJava ||
+        plan.entry === "java_fib" ||
+        anyDirty(javaSrcs) ||
+        javaSrcs.length > 1 ||
+        (plan.java?.driver ? isDirty(plan.java.driver) : false);
+    }
+
     const id = BazelRunner.startWorkspace(
-      { n, plan, files: curFiles, dirty, needsJvm },
+      {
+        n: parsed.n,
+        initialValue: parsed.initialValue,
+        chainOverride: parsed.chainOverride,
+        plan,
+        files: curFiles,
+        dirty,
+        needsJvm,
+      },
       (msg) => {
         if (runningId !== id) return;
         if (msg.type === "bazel_log") {
@@ -499,8 +706,19 @@ async function boot() {
           setStatus(summary, "ok");
           logOut(`✓ ${summary}`);
           logOut("  Calls: " + RING_NAMES.map((name, i) => `${name}=${msg.counts[i]}`).join("  "));
-          const preview = msg.trace.split("\n").slice(0, 40).join("\n");
-          if (preview) logOut(preview + (msg.trace.split("\n").length > 40 ? "\n  …" : ""));
+          const lines = msg.trace ? msg.trace.split("\n") : [];
+          const preview = lines.slice(0, 40).join("\n");
+          if (preview) logOut(preview + (lines.length > 40 ? "\n  …" : ""));
+        } else if (msg.type === "done_workspace_chain") {
+          runningId = null;
+          btn.textContent = "▶ Run";
+          btn.classList.remove("is-running");
+          const buildNote = msg.buildMs ? ` · build ${msg.buildMs}ms` : "";
+          const summary = `Int(${msg.initialValue}) → ${msg.finalValue} · ${msg.chain.length} hops · depth ${msg.maxDepth}${buildNote} · ${msg.runMs}ms`;
+          setStatus(summary, "ok");
+          logOut(`✓ ${summary}`);
+          logOut("  Chain: " + msg.chain.map((i) => CHAIN_NAMES[i] || i).join(" → "));
+          if (msg.trace) logOut(msg.trace);
         } else if (msg.type === "error") {
           runningId = null;
           btn.textContent = "▶ Run";
@@ -513,25 +731,24 @@ async function boot() {
     runningId = id;
   }
 
-  function handleCommand(raw) {
-    const cmd = raw.trim();
+  function handleCommand(raw, { fromTopBar = false } = {}) {
+    const cmd = String(raw || "").trim();
     if (!cmd) return;
-    logOut(`\n$ ${cmd}`);
     if (cmd === "clear") { $("vsc-output").textContent = ""; return; }
     if (cmd === "reset") {
-      for (const p of allPaths) models.get(p).setValue(WORKSPACE_FILES[p]);
-      syncFromBazel();
-      renderTabs();
-      renderTree();
-      logOut("Workspace reset to defaults.");
+      loadTemplate(currentTpl.id);
+      logOut("Workspace reset to template defaults.");
       return;
     }
     if (cmd === "bazel clean") {
+      logOut(`\n$ ${cmd}`);
       BazelRunner.kill();
       logOut("INFO: Cleaned WASM workers and action cache.");
+      setStatus("Cleaned cache", "");
       return;
     }
     if (cmd.startsWith("bazel query")) {
+      logOut(`\n$ ${cmd}`);
       try {
         const { targets } = evaluateBuildBazel(models.get("BUILD.bazel").getValue(), snapshotFiles());
         for (const t of targets) logOut(`//:${t.attrs.name} (${t.rule})`);
@@ -539,22 +756,80 @@ async function boot() {
       return;
     }
     if (cmd.startsWith("bazel build")) {
+      logOut(`\n$ ${cmd}`);
       try {
         const { targets, plan } = evaluateBuildBazel(models.get("BUILD.bazel").getValue(), snapshotFiles());
-        logOut(`INFO: Analyzed ${targets.length} targets (entry=${plan.entry}, cpp copts=${JSON.stringify(plan.cpp?.copts)}).`);
+        const detail = plan.mode === "chain"
+          ? `mode=chain, hops=${plan.chain.length}`
+          : `entry=${plan.entry}, cpp copts=${JSON.stringify(plan.cpp?.copts)}`;
+        logOut(`INFO: Analyzed ${targets.length} targets (${detail}).`);
       } catch (e) { logOut(`ERROR: ${e.message}`); }
       return;
     }
-    if (cmd.startsWith("bazel run")) {
-      const m = cmd.match(/--\s*(\d+)/);
-      triggerRun(m ? Number(m[1]) : undefined);
+    if (cmd.startsWith("bazel run") || fromTopBar) {
+      if (!fromTopBar) $("run-cmd").value = cmd;
+      triggerWorkspaceRun(cmd);
       return;
     }
-    logOut("Commands: bazel run //:polyglot_fib -- <n> | bazel build //:all | bazel query //... | bazel clean | reset | clear");
+    logOut(`\n$ ${cmd}`);
+    logOut(`Commands: ${currentTpl.defaultCommand} | bazel build //:all | bazel query //... | bazel clean | reset | clear`);
   }
 
-  // Events
+  function runFromTopBar() {
+    if (runningId !== null) {
+      stopRunning();
+      return;
+    }
+    const raw = $("run-cmd").value.trim() || currentTpl.defaultCommand;
+    $("run-cmd").value = raw;
+    handleCommand(raw, { fromTopBar: true });
+  }
+
+  // Events: Titlebar
+  $("tpl-select").addEventListener("change", (e) => loadTemplate(e.target.value));
+  $("run-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    runFromTopBar();
+  });
+
+  // Events: Explorer (+ New File, Delete user file, open file, toggle dir)
+  const newfileRow = $("newfile-row");
+  const newfileInput = $("newfile-input");
+
+  const closeNewFileInput = () => {
+    newfileRow.hidden = true;
+    newfileInput.value = "";
+  };
+
+  $("btn-new-file").addEventListener("click", () => {
+    newfileRow.hidden = false;
+    newfileInput.value = "";
+    newfileInput.focus();
+  });
+
+  newfileInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeNewFileInput();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const val = newfileInput.value;
+      closeNewFileInput();
+      createNewFile(val);
+    }
+  });
+
+  newfileInput.addEventListener("blur", () => {
+    if (!newfileRow.hidden) closeNewFileInput();
+  });
+
   $("vsc-tree").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) {
+      e.stopPropagation();
+      deleteUserFile(del.dataset.del);
+      return;
+    }
     const dir = e.target.closest("[data-dir]");
     if (dir) {
       const p = dir.dataset.dir;
@@ -573,7 +848,6 @@ async function boot() {
     if (t) openFile(t.dataset.tab);
   });
 
-  $("btn-run").addEventListener("click", () => triggerRun());
   $("btn-clear").addEventListener("click", () => { $("vsc-output").textContent = ""; });
   $("term-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -596,8 +870,8 @@ async function boot() {
     qoList = allPaths.filter((p) => terms.every((t) => p.toLowerCase().includes(t)));
     qoIdx = 0;
     $("qo-list").innerHTML = qoList.map((p, i) => `
-      <button type="button" class="vsc-qo-item ${i === 0 ? "is-sel" : ""}" data-qo="${p}">
-        <span class="vsc-dot" style="background:${fileInfo(p).color}"></span><span>${p}</span>
+      <button type="button" class="vsc-qo-item ${i === 0 ? "is-sel" : ""}" data-qo="${escapeAttr(p)}">
+        <span class="vsc-dot" style="background:${fileInfo(p).color}"></span><span>${escapeAttr(p)}</span>
       </button>`).join("");
   };
   $("qo-modal").addEventListener("click", (e) => {
@@ -635,8 +909,7 @@ async function boot() {
     window.addEventListener("mouseup", up);
   });
 
-  syncFromBazel();
-  openFile(activePath);
+  loadTemplate("fib");
 }
 
 boot().catch((err) => {
