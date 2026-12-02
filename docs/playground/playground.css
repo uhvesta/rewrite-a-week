@@ -768,3 +768,40 @@
 .pg-cnt-pill.is-zero {
   opacity: 0.4;
 }
+
+/* --- Underlined Cross-Language FFI Call Sites in CodeMirror --- */
+.pg-callsite {
+  text-decoration: underline wavy var(--call-color, #ff9800);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  background: color-mix(in srgb, var(--call-color, #ff9800) 16%, transparent);
+  border-radius: 3px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.pg-callsite:hover {
+  background: color-mix(in srgb, var(--call-color, #ff9800) 28%, transparent);
+}
+
+.pg-callsite-pill {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--call-color, #7c4dff);
+  font-size: 0.67rem;
+  font-weight: 700;
+  line-height: 1.4;
+  vertical-align: baseline;
+  color: var(--md-default-fg-color);
+  background: color-mix(in srgb, var(--call-color, #7c4dff) 22%, var(--md-default-bg-color));
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.pg-callsite-pill:hover {
+  background: color-mix(in srgb, var(--call-color, #7c4dff) 38%, var(--md-default-bg-color));
+  transform: translateY(-1px);
+}

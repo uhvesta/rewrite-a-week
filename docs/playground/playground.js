@@ -1,8 +1,8 @@
 // Polyglot 9-Language FFI Chain Playground — 100% Real Toolchains in WebAssembly.
 // Built in the style of uhvesta/go-borrow for MkDocs Material + GitHub Pages.
 import { EditorView, basicSetup } from "https://esm.sh/codemirror@6.0.2?deps=@codemirror/autocomplete@6.20.4,@codemirror/commands@6.11.2,@codemirror/language@6.13.1,@codemirror/lint@6.9.8,@codemirror/search@6.7.3,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
-import { EditorState, Compartment } from "https://esm.sh/@codemirror/state@6.7.6?deps=@marijn/find-cluster-break@1.0.4";
-import { keymap } from "https://esm.sh/@codemirror/view@6.44.2?deps=@codemirror/state@6.7.6,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
+import { EditorState, Compartment, RangeSetBuilder } from "https://esm.sh/@codemirror/state@6.7.6?deps=@marijn/find-cluster-break@1.0.4";
+import { keymap, Decoration, ViewPlugin, WidgetType } from "https://esm.sh/@codemirror/view@6.44.2?deps=@codemirror/state@6.7.6,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 import { indentWithTab } from "https://esm.sh/@codemirror/commands@6.11.2?deps=@codemirror/language@6.13.1,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 import { javascript } from "https://esm.sh/@codemirror/lang-javascript@6.2.4?deps=@codemirror/autocomplete@6.20.4,@codemirror/language@6.13.1,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
 import { python } from "https://esm.sh/@codemirror/lang-python@6.2.1?deps=@codemirror/autocomplete@6.20.4,@codemirror/language@6.13.1,@codemirror/state@6.7.6,@codemirror/view@6.44.2,@lezer/common@1.5.7,@lezer/highlight@1.2.5,@lezer/lr@1.4.13,style-mod@4.1.5,crelt@1.0.7,w3c-keyname@2.2.8,@marijn/find-cluster-break@1.0.4";
@@ -702,6 +702,136 @@ function decodeState(s) {
   }
 }
 
+const FFI_CALL_RULES = [
+  { re: /\bcpp_fib\s*\([^)\n]*\)/g,                     targetKey: "cpp",        label: "↗ C++" },
+  { re: /\bjs_fib\s*\([^)\n]*\)/g,                      targetKey: "javascript", label: "↗ JS" },
+  { re: /\brust_fib\s*\([^)\n]*\)/g,                    targetKey: "rust",       label: "↗ Rust" },
+  { re: /\bzig_fib\s*\([^)\n]*\)/g,                     targetKey: "zig",        label: "↗ Zig" },
+  { re: /\bswift_fib\s*\([^)\n]*\)/g,                   targetKey: "swift",      label: "↗ Swift" },
+  { re: /\bgo_fib\s*\([^)\n]*\)/g,                      targetKey: "go",         label: "↗ Go" },
+  { re: /js\.Global\(\)\.Call\("wasmPyFib"[^)\n]*\)/g,  targetKey: "python",     label: "↗ Python" },
+  { re: /\bjava_fib\s*\([^)\n]*\)/g,                    targetKey: "java",       label: "↗ Java" },
+  { re: /PolyglotDriver\.callCFib\s*\([^)\n]*\)/g,      targetKey: "c",          label: "↗ C" },
+  { re: /\bwasm_next\s*\([^)\n]*\)/g,                   targetKey: null,         label: "↗ Next Lang" },
+  { re: /js\.Global\(\)\.Call\("wasmNextTagged"[^)\n]*\)/g, targetKey: null,     label: "↗ Next Lang" },
+];
+
+class CallsitePillWidget extends WidgetType {
+  constructor(label, color, targetKey) {
+    super();
+    this.label = label;
+    this.color = color;
+    this.targetKey = targetKey;
+  }
+  eq(other) {
+    return other.label === this.label && other.color === this.color && other.targetKey === this.targetKey;
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = "pg-callsite-pill";
+    el.textContent = this.label;
+    el.style.setProperty("--call-color", this.color);
+    if (this.targetKey) {
+      el.dataset.jumpTarget = this.targetKey;
+      el.title = `Cross-language FFI call into ${LANG_BY_KEY[this.targetKey].name} — click to jump to its code`;
+    } else {
+      el.title = "Cross-language FFI call into the next language in the chain";
+    }
+    return el;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+function buildCallsiteDecorations(view, getActiveTab) {
+  const curTab = getActiveTab();
+  const hits = [];
+  for (const { from, to } of view.visibleRanges) {
+    const startLine = view.state.doc.lineAt(from).number;
+    const endLine = view.state.doc.lineAt(to).number;
+    for (let ln = startLine; ln <= endLine; ln++) {
+      const line = view.state.doc.line(ln);
+      const text = line.text;
+      const trimmed = text.trimStart();
+      // Skip comments and extern/function declarations — underline ONLY real call sites!
+      if (
+        trimmed.startsWith("//") ||
+        trimmed.startsWith("#") ||
+        trimmed.startsWith("/*") ||
+        trimmed.startsWith("*") ||
+        trimmed.startsWith("extern ") ||
+        trimmed.startsWith("func ") ||
+        trimmed.startsWith("fn ") ||
+        trimmed.startsWith("pub ") ||
+        trimmed.startsWith("export ") ||
+        trimmed.startsWith("function ") ||
+        trimmed.startsWith("def ") ||
+        trimmed.startsWith("@_")
+      ) {
+        continue;
+      }
+      for (const rule of FFI_CALL_RULES) {
+        if (rule.targetKey && rule.targetKey === curTab) continue;
+        rule.re.lastIndex = 0;
+        let m;
+        while ((m = rule.re.exec(text)) !== null) {
+          const before = text.slice(0, m.index);
+          // Skip C/C++ function definitions like "uint64_t c_fib(int32_t n) {"
+          if (/\b(?:uint64_t|int64_t|int32_t|void|FibResult)\s+$/.test(before)) continue;
+          // Skip comments after // on the same line
+          const commentIdx = text.indexOf("//");
+          if (commentIdx !== -1 && m.index >= commentIdx) continue;
+          hits.push({
+            from: line.from + m.index,
+            to: line.from + m.index + m[0].length,
+            rule,
+          });
+        }
+      }
+    }
+  }
+  hits.sort((a, b) => a.from - b.from || a.to - b.to);
+
+  const builder = new RangeSetBuilder();
+  let lastEnd = -1;
+  for (const h of hits) {
+    if (h.from < lastEnd) continue;
+    lastEnd = h.to;
+    const color = h.rule.targetKey ? LANG_BY_KEY[h.rule.targetKey].color : "#7c4dff";
+    const attrs = {
+      class: "pg-callsite",
+      style: `--call-color:${color}`,
+      title: h.rule.targetKey
+        ? `Cross-language FFI call into ${LANG_BY_KEY[h.rule.targetKey].name} — click to jump to callee`
+        : "Cross-language FFI call into next language in the chain",
+    };
+    if (h.rule.targetKey) attrs["data-jump-target"] = h.rule.targetKey;
+    builder.add(h.from, h.to, Decoration.mark({ attributes: attrs }));
+    builder.add(h.to, h.to, Decoration.widget({
+      widget: new CallsitePillWidget(h.rule.label, color, h.rule.targetKey),
+      side: 1,
+    }));
+  }
+  return builder.finish();
+}
+
+function makeCallsitePlugin(getActiveTab) {
+  return ViewPlugin.fromClass(
+    class {
+      constructor(view) {
+        this.decorations = buildCallsiteDecorations(view, getActiveTab);
+      }
+      update(update) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = buildCallsiteDecorations(update.view, getActiveTab);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations }
+  );
+}
+
 function mount(root) {
   if (root.dataset.mounted) return;
   root.dataset.mounted = "1";
@@ -866,6 +996,7 @@ function mount(root) {
         langSlot.of(LANG_BY_KEY[activeTab].cmLang()),
         readOnlySlot.of(EditorState.readOnly.of(!LANG_BY_KEY[activeTab].editable)),
         themeSlot.of(isDark() ? oneDark : []),
+        makeCallsitePlugin(() => activeTab),
         EditorView.updateListener.of((upd) => {
           if (upd.docChanged && LANG_BY_KEY[activeTab].editable) {
             activeSources()[activeTab] = upd.state.doc.toString();
@@ -881,6 +1012,16 @@ function mount(root) {
     }),
   });
 
+  $(".pg-editor").addEventListener("click", (e) => {
+    const targetEl = e.target.closest("[data-jump-target]");
+    if (!targetEl) return;
+    const key = targetEl.dataset.jumpTarget;
+    if (key && key in LANG_BY_KEY) {
+      e.preventDefault();
+      selectTab(key);
+    }
+  });
+
   const themeObserver = new MutationObserver(() => {
     view.dispatch({ effects: themeSlot.reconfigure(isDark() ? oneDark : []) });
   });
@@ -893,10 +1034,11 @@ function mount(root) {
     const mod = isModified(activeTab);
     let note = `${meta.badge}`;
     if (meta.editable) {
-      note += mod ? " · Modified (will compile/run with real WASM toolchain)" : " · Editable — edit source and click Run";
+      note += mod ? " · Modified (will compile/run with real WASM toolchain)" : " · Editable";
     } else {
       note += " · Compiled hermetically by Bazel to WebAssembly";
     }
+    note += " · Underlined calls = cross-language FFI call sites (click to jump)";
     $(".pg-editor-badge").textContent = note;
     $(".pg-reset-src").hidden = !mod;
 
