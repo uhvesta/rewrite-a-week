@@ -51,13 +51,62 @@ swift_wasm_module(
     src = "swift_hop.swift",
 )
 
+# --- Direct 9-language mutual-recursive Fibonacci WASM modules ---
+# Each module directly imports the next language's function by name!
+cc_wasm_module(
+    name = "c_fib",
+    exports = ["c_fib"],
+    src = "c_fib.c",
+)
+
+cc_wasm_module(
+    name = "cpp_fib",
+    exports = ["cpp_fib"],
+    src = "cpp_fib.cc",
+)
+
+rust_shared_library(
+    name = "rust_fib_raw",
+    srcs = ["rust_fib.rs"],
+    crate_root = "rust_fib.rs",
+    edition = "2024",
+    rustc_flags = [
+        "-C",
+        "opt-level=z",
+    ],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)
+
+wasm32_artifact(
+    name = "rust_fib",
+    out_name = "rust_fib.wasm",
+    target = ":rust_fib_raw",
+)
+
+zig_wasm_module(
+    name = "zig_fib",
+    src = "zig_fib.zig",
+)
+
+swift_wasm_module(
+    name = "swift_fib",
+    exports = ["swift_fib"],
+    module_name = "Swift",
+    src = "swift_fib.swift",
+)
+
 filegroup(
     name = "all_wasm_modules",
     srcs = [
+        ":c_fib",
         ":c_hop",
+        ":cpp_fib",
         ":cpp_hop",
+        ":rust_fib",
         ":rust_hop",
+        ":swift_fib",
         ":swift_hop",
+        ":zig_fib",
         ":zig_hop",
     ],
 )

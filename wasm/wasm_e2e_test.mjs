@@ -108,3 +108,59 @@ function dispatch(tag, pay) {
   }
   console.log(`PASS WASM Test 2: 12-hop re-entrant tagged-union WASM stack Int(2) -> ${showVal(got.tag, got.pay)}, maxDepth=${state.maxDepth}`);
 }
+
+// Test 3: Direct mutual-recursive Fibonacci WASM ring:
+// c_fib.wasm -> cpp_fib.wasm -> js_fib -> rust_fib.wasm -> zig_fib.wasm -> swift_fib.wasm -> c_fib.wasm
+{
+  let fibDepth = 0, fibMaxDepth = 0;
+  const counts = new Array(9).fill(0);
+  const unpackFib = (bits) => {
+    const u = BigInt.asUintN(64, bits);
+    return { value: i32(u & 0xffffffffn), calls: i32(u >> 32n) };
+  };
+  const packFib = (value, calls) => BigInt.asUintN(64, (BigInt(calls >>> 0) << 32n) | BigInt(value >>> 0));
+
+  let cFibInst, cppFibInst, rustFibInst, zigFibInst, swiftFibInst;
+  const fibEnv = {
+    env: {
+      fib_enter(langId) {
+        counts[langId]++;
+        fibDepth++;
+        if (fibDepth > fibMaxDepth) fibMaxDepth = fibDepth;
+      },
+      fib_exit() {
+        fibDepth--;
+      },
+      cpp_fib: (n) => cppFibInst.exports.cpp_fib(n),
+      js_fib: (n) => {
+        fibEnv.env.fib_enter(2);
+        let res;
+        if (n <= 1) res = { value: n, calls: 1 };
+        else {
+          const a = unpackFib(rustFibInst.exports.rust_fib(n - 1));
+          const b = unpackFib(rustFibInst.exports.rust_fib(n - 2));
+          res = { value: a.value + b.value, calls: a.calls + b.calls + 1 };
+        }
+        fibEnv.env.fib_exit();
+        return packFib(res.value, res.calls);
+      },
+      zig_fib: (n) => zigFibInst.exports.zig_fib(n),
+      swift_fib: (n) => swiftFibInst.exports.swift_fib(n),
+      go_fib: (n) => cFibInst.exports.c_fib(n), // wrap ring back to C for 6-module test
+    },
+  };
+
+  [cFibInst, cppFibInst, rustFibInst, zigFibInst, swiftFibInst] = await Promise.all([
+    WebAssembly.instantiate(readWasm("wasm/c_fib.wasm"), fibEnv).then((r) => r.instance),
+    WebAssembly.instantiate(readWasm("wasm/cpp_fib.wasm"), fibEnv).then((r) => r.instance),
+    WebAssembly.instantiate(readWasm("wasm/rust_fib.wasm"), fibEnv).then((r) => r.instance),
+    WebAssembly.instantiate(readWasm("wasm/zig_fib.wasm"), fibEnv).then((r) => r.instance),
+    WebAssembly.instantiate(readWasm("wasm/swift_fib.wasm"), fibEnv).then((r) => r.instance),
+  ]);
+
+  const got = unpackFib(cFibInst.exports.c_fib(10));
+  if (got.value !== 55 || got.calls !== 177 || fibMaxDepth < 10) {
+    throw new Error(`WASM Fib Test 3 failed: value=${got.value} calls=${got.calls} maxDepth=${fibMaxDepth}`);
+  }
+  console.log(`PASS WASM Test 3: Direct mutual-recursive c_fib(10) = ${got.value} (${got.calls} calls, maxDepth=${fibMaxDepth}, C/C++/JS/Rust/Zig/Swift all active!)`);
+}

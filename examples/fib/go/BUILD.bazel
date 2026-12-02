@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "go_fib",
+    srcs = ["go_fib.go"],
+    cgo = True,
+    linkmode = "c-shared",
+    visibility = ["//examples/fib:__pkg__"],
+)

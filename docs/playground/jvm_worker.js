@@ -22,7 +22,9 @@ function host() {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
-  // Driver passing the PolyglotVal tagged union (sealed interface + records) through OpenJDK 27!
+  // Unified driver supporting BOTH:
+  //  1) Custom Chain Mode: HOP <tag> <pay> -> NEXT / DONE (PolyglotHop.java)
+  //  2) Direct Fibonacci Mode: FIB <n> -> CALL_C <m> / FIB_RES <val> <calls> / FIB_DONE <val> <calls> (JavaFib.java)
   const DRIVER_JAVA = `import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
@@ -74,6 +76,25 @@ public class PolyglotDriver {
         }
     }
 
+    // Called directly by JavaFib.fib(n) to invoke C's c_fib(m) over the WASM bridge!
+    public static JavaFib.FibResult callCFib(int m) throws Exception {
+        System.out.println("CALL_C " + m);
+        System.out.flush();
+        while (true) {
+            String line = IN.readLine();
+            if (line == null) return new JavaFib.FibResult(0, 1);
+            if (line.startsWith("FIB ")) {
+                int nestedN = Integer.parseInt(line.substring(4).trim());
+                JavaFib.FibResult nested = JavaFib.fib(nestedN);
+                System.out.println("FIB_DONE " + nested.value() + " " + nested.calls());
+                System.out.flush();
+            } else if (line.startsWith("FIB_RES ")) {
+                String[] p = line.split("\\\\s+");
+                return new JavaFib.FibResult(Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("READY " + Runtime.version());
         System.out.flush();
@@ -83,6 +104,11 @@ public class PolyglotDriver {
                 String[] p = line.split("\\\\s+");
                 String res = runHop(Integer.parseInt(p[1]), Long.parseLong(p[2]));
                 System.out.println("DONE " + res);
+                System.out.flush();
+            } else if (line.startsWith("FIB ")) {
+                int n = Integer.parseInt(line.substring(4).trim());
+                JavaFib.FibResult res = JavaFib.fib(n);
+                System.out.println("FIB_DONE " + res.value() + " " + res.calls());
                 System.out.flush();
             } else if (line.equals("QUIT")) {
                 break;
@@ -108,7 +134,7 @@ public class PolyglotDriver {
   let wasm = null;
   let jdk = null;
   let workspace = new Map();
-  let compiledSource = null;
+  let compiledKey = null;
   let liveInput = null;
   let jvmVersion = "OpenJDK 27";
   let readyResolve = null;
@@ -132,15 +158,16 @@ public class PolyglotDriver {
     ]);
   }
 
-  async function compileJava(javaSource, emit) {
-    workspace.set("PolyglotHop.java", enc.encode(javaSource));
+  async function compileJava(hopSource, fibSource, emit) {
+    workspace.set("PolyglotHop.java", enc.encode(hopSource));
+    workspace.set("JavaFib.java", enc.encode(fibSource));
     workspace.set("PolyglotDriver.java", enc.encode(DRIVER_JAVA));
-    emit({ type: "status", text: "Compiling PolyglotHop.java with real OpenJDK 27 javac…", progress: -1 });
+    emit({ type: "status", text: "Compiling Java sources with real OpenJDK 27 javac…", progress: -1 });
     let errText = "";
     const res = await runJava({
       factory,
       jdk,
-      args: toolArgs("javac", ["PolyglotHop.java", "PolyglotDriver.java"], JVM_OPTIONS),
+      args: toolArgs("javac", ["PolyglotHop.java", "JavaFib.java", "PolyglotDriver.java"], JVM_OPTIONS),
       workspace: [...workspace],
       stdout: (b) => { errText += dec.decode(b, { stream: true }); },
       stderr: (b) => { errText += dec.decode(b, { stream: true }); },
@@ -156,7 +183,7 @@ public class PolyglotDriver {
     if (res.code !== 0) {
       throw new Error(`javac failed (exit ${res.code}):\n${errText}`);
     }
-    compiledSource = javaSource;
+    compiledKey = hopSource + "\n---\n" + fibSource;
   }
 
   function startPersistentJvm(emit) {
@@ -192,6 +219,12 @@ public class PolyglotDriver {
             } else if (line.startsWith("DONE ")) {
               const [, fTag, fPay] = line.split(/\s+/);
               signalWorker(2, { fTag: Number(fTag), fPay, version: jvmVersion });
+            } else if (line.startsWith("CALL_C ")) {
+              const m = Number(line.slice(7).trim());
+              signalWorker(4, { n: m, version: jvmVersion });
+            } else if (line.startsWith("FIB_DONE ")) {
+              const [, val, calls] = line.split(/\s+/);
+              signalWorker(5, { value: Number(val), calls: Number(calls), version: jvmVersion });
             }
           }
         },
@@ -232,6 +265,8 @@ public class PolyglotDriver {
         if (!liveInput) { signalWorker(3, { error: "OpenJDK VM is not running" }); return; }
         if (m.type === "hop") liveInput.write(enc.encode(`HOP ${m.tag} ${m.pay}\n`));
         else if (m.type === "res") liveInput.write(enc.encode(`RES ${m.tag} ${m.pay}\n`));
+        else if (m.type === "fib") liveInput.write(enc.encode(`FIB ${m.n}\n`));
+        else if (m.type === "fib_res") liveInput.write(enc.encode(`FIB_RES ${m.value} ${m.calls}\n`));
       };
       self.postMessage({ type: "attached" });
       return;
@@ -243,9 +278,10 @@ public class PolyglotDriver {
         const t0 = performance.now();
         await ensureJdk(emit);
         let compiled = false;
-        if (compiledSource !== msg.javaSource || !liveInput) {
-          if (compiledSource !== msg.javaSource) {
-            await compileJava(msg.javaSource, emit);
+        const nextKey = msg.javaSource + "\n---\n" + msg.javaFibSource;
+        if (compiledKey !== nextKey || !liveInput) {
+          if (compiledKey !== nextKey) {
+            await compileJava(msg.javaSource, msg.javaFibSource, emit);
             compiled = true;
           }
           await startPersistentJvm(emit);

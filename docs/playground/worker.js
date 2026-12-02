@@ -198,6 +198,176 @@ function runJvmHopSync(bTag, bPay) {
   return { tag: fTag, pay: fPay };
 }
 
+// --- Direct 9-Language Mutual-Recursive Fibonacci runtime ---
+// Ring order (fibLangId 0..8):
+//   0:C -> 1:C++ -> 2:JavaScript -> 3:Rust -> 4:Zig -> 5:Swift -> 6:Go -> 7:Python -> 8:Java -> 0:C
+const FIB_TO_UI_LANG = [0, 1, 7, 2, 3, 4, 5, 6, 8];
+const FIB_FN_NAMES = ["c_fib", "cpp_fib", "js_fib", "rust_fib", "zig_fib", "swift_fib", "go_fib", "py_fib", "JavaFib.fib"];
+const FIB_NEXT_FN = ["cpp_fib", "js_fib", "rust_fib", "zig_fib", "swift_fib", "go_fib", "py_fib", "JavaFib.fib", "c_fib"];
+const FIB_BRIDGE = [
+  "WASM export c_fib(n: i32) → import env.cpp_fib(n)",
+  "WASM export cpp_fib(n: i32) → direct JS import env.js_fib(n)",
+  "Browser JS js_fib(n) → WASM export rust_fib(n)",
+  "WASM export rust_fib(n: i32) → import env.zig_fib(n)",
+  "WASM export zig_fib(n: i32) → import env.swift_fib(n)",
+  "Embedded Swift swift_fib(n) → import env.go_fib(n)",
+  "Go js.FuncOf(polyglotGoFib) → Pyodide wasmPyFib(n)",
+  "Pyodide CPython py_fib(n) → OpenJDK 27 wasmJavaFib(n)",
+  "OpenJDK 27 JavaFib.fib(n) → SharedArrayBuffer CALL_C → WASM c_fib(n)",
+];
+const FIB_TYPE_SIG = [
+  "struct FibResult { int32_t value, calls; }",
+  "struct FibResult { int32_t value, calls; }",
+  "{ value: number, calls: number }",
+  "enum FibExpr { Base(i32), Sum(FibResult, FibResult) }",
+  "union(enum) FibNode { base: i32, sum: { a, b } }",
+  "Embedded Swift FibResult (packed i64)",
+  "type FibResult struct { Value, Calls int }",
+  "@dataclass class FibResult(value: int, calls: int)",
+  "public record FibResult(int value, int calls) {}",
+];
+
+const packFib = (value, calls) => BigInt.asUintN(64, (BigInt(calls >>> 0) << 32n) | BigInt(value >>> 0));
+const unpackFib = (bits) => {
+  const u = BigInt.asUintN(64, BigInt(bits));
+  return { value: i32(u & 0xffffffffn), calls: i32(u >> 32n) };
+};
+
+let activeFib = null;
+
+function fibHostEnter(fibLangId, n) {
+  if (!activeFib) return;
+  const uiId = FIB_TO_UI_LANG[fibLangId];
+  const meta = LANG_META[uiId];
+  const rt = activeFib.runtimeOverrides[uiId] || meta.runtime;
+  activeFib.depth++;
+  if (activeFib.depth > activeFib.maxDepth) activeFib.maxDepth = activeFib.depth;
+  activeFib.counts[fibLangId]++;
+  const callerFibId = activeFib.stack.length ? activeFib.stack[activeFib.stack.length - 1] : -1;
+  activeFib.stack.push(fibLangId);
+
+  const fnName = FIB_FN_NAMES[fibLangId];
+  const nextFn = FIB_NEXT_FN[fibLangId];
+  const nextUiId = FIB_TO_UI_LANG[(fibLangId + 1) % 9];
+  const willRecurse = n > 1;
+  if (activeFib.events.length < 600) {
+    const ev = {
+      kind: "enter",
+      mode: "fib",
+      langId: uiId,
+      fibLangId,
+      lang: meta.name,
+      key: meta.key,
+      fnName,
+      n,
+      runtime: rt,
+      bridge: FIB_BRIDGE[fibLangId],
+      typeSig: FIB_TYPE_SIG[fibLangId],
+      callerLang: callerFibId >= 0 ? `${LANG_META[FIB_TO_UI_LANG[callerFibId]].name} (${FIB_FN_NAMES[callerFibId]})` : "Browser Host",
+      calleeLang: willRecurse ? `${LANG_META[nextUiId].name} (${nextFn})` : null,
+      depth: activeFib.depth,
+      step: fibLangId,
+      before: `${fnName}(${n})`,
+      after: willRecurse ? `${nextFn}(${n - 1}) + ${nextFn}(${n - 2})` : `base case → FibResult(${n}, 1)`,
+      bTag: 0,
+      bHex: `n = ${n}`,
+      aTag: 0,
+      aHex: FIB_TYPE_SIG[fibLangId],
+    };
+    activeFib.events.push(ev);
+    const indent = "  ".repeat(activeFib.depth - 1);
+    activeFib.lines.push(`${indent}→ ${fnName}(${n}) [${meta.name}, depth=${activeFib.depth}]`);
+  }
+}
+
+function fibHostExit(fibLangId, n, value) {
+  if (!activeFib) return;
+  const uiId = FIB_TO_UI_LANG[fibLangId];
+  const meta = LANG_META[uiId];
+  const rt = activeFib.runtimeOverrides[uiId] || meta.runtime;
+  activeFib.stack.pop();
+  const returnToFibId = activeFib.stack.length ? activeFib.stack[activeFib.stack.length - 1] : -1;
+  const fnName = FIB_FN_NAMES[fibLangId];
+
+  if (activeFib.events.length < 600) {
+    const ev = {
+      kind: "exit",
+      mode: "fib",
+      langId: uiId,
+      fibLangId,
+      lang: meta.name,
+      key: meta.key,
+      fnName,
+      n,
+      runtime: rt,
+      bridge: FIB_BRIDGE[fibLangId],
+      typeSig: FIB_TYPE_SIG[fibLangId],
+      returnToLang: returnToFibId >= 0 ? `${LANG_META[FIB_TO_UI_LANG[returnToFibId]].name} (${FIB_FN_NAMES[returnToFibId]})` : "Browser Host",
+      depth: activeFib.depth,
+      step: fibLangId,
+      value: `${fnName}(${n}) = ${value}`,
+      fTag: 0,
+      fHex: `FibResult { value: ${value} }`,
+    };
+    activeFib.events.push(ev);
+    const indent = "  ".repeat(activeFib.depth - 1);
+    activeFib.lines.push(`${indent}← ${fnName}(${n}) = ${value}`);
+  }
+  activeFib.depth--;
+}
+
+function runJavaFibSync(n) {
+  fibHostEnter(8, n);
+  Atomics.store(jvmSabCtrl, 0, 0);
+  jvmPort.postMessage({ type: "fib", n });
+
+  while (true) {
+    const ev = waitForJvmSignal();
+    if (ev.state === 3) throw new Error(ev.payload.error || "OpenJDK error");
+    if (ev.state === 4) {
+      // JavaFib.fib called PolyglotDriver.callCFib(m) -> invoke C WASM synchronously!
+      const cRes = unpackFib(activeFib.cFib(ev.payload.n));
+      Atomics.store(jvmSabCtrl, 0, 0);
+      jvmPort.postMessage({ type: "fib_res", value: cRes.value, calls: cRes.calls });
+    } else if (ev.state === 5) {
+      const res = { value: ev.payload.value, calls: ev.payload.calls };
+      if (ev.payload.version) {
+        activeFib.runtimeOverrides[8] = `${ev.payload.version} HotSpot Zero (JavaFib.java)`;
+      }
+      fibHostExit(8, n, res.value);
+      return res;
+    } else {
+      throw new Error(`Unexpected JVM fib state ${ev.state}`);
+    }
+  }
+}
+
+globalThis.wasmFibEnter = (fibLangId, n) => fibHostEnter(Number(fibLangId), Number(n));
+globalThis.wasmFibExit = (fibLangId, n, val) => fibHostExit(Number(fibLangId), Number(n), Number(val));
+globalThis.wasmPyFib = (n) => {
+  const r = activeFib.pyFib(Number(n));
+  return { value: Number(r.get(0)), calls: Number(r.get(1)) };
+};
+globalThis.wasmJavaFib = (n) => runJavaFibSync(Number(n));
+
+const fibWasmImports = {
+  env: {
+    fib_enter: (langId, n) => fibHostEnter(langId, n),
+    fib_exit: (langId, n, val) => fibHostExit(langId, n, val),
+    cpp_fib: (n) => activeFib.cppFib(n),
+    js_fib: (n) => {
+      const r = activeFib.jsFib(n);
+      return packFib(r.value, r.calls);
+    },
+    zig_fib: (n) => fibModules.zig.exports.zig_fib(n),
+    swift_fib: (n) => fibModules.swift.exports.swift_fib(n),
+    go_fib: (n) => {
+      const r = globalThis.polyglotGoFib(n);
+      return packFib(r.value, r.calls);
+    },
+  },
+};
+
 // --- Active chain call-stack state (synchronous tagged-union stack across all 9 runtimes!)
 let activeRun = null;
 
@@ -401,6 +571,29 @@ async function ensureCoreModules(emit) {
   return coreModules;
 }
 
+let fibModules = null;
+
+async function ensureFibModules(emit) {
+  if (fibModules) return fibModules;
+  emit({ type: "status", text: "Loading Bazel Fibonacci WASM modules (C, C++, Rust, Zig, Swift)…", progress: -1 });
+  const [cB, cppB, rustB, zigB, swiftB] = await Promise.all([
+    fetchBytes(new URL("c_fib.wasm", baseUrl)),
+    fetchBytes(new URL("cpp_fib.wasm", baseUrl)),
+    fetchBytes(new URL("rust_fib.wasm", baseUrl)),
+    fetchBytes(new URL("zig_fib.wasm", baseUrl)),
+    fetchBytes(new URL("swift_fib.wasm", baseUrl)),
+  ]);
+  const [cInst, cppInst, rustInst, zigInst, swiftInst] = await Promise.all([
+    WebAssembly.instantiate(cB, fibWasmImports).then((r) => r.instance),
+    WebAssembly.instantiate(cppB, fibWasmImports).then((r) => r.instance),
+    WebAssembly.instantiate(rustB, fibWasmImports).then((r) => r.instance),
+    WebAssembly.instantiate(zigB, fibWasmImports).then((r) => r.instance),
+    WebAssembly.instantiate(swiftB, fibWasmImports).then((r) => r.instance),
+  ]);
+  fibModules = { c: cInst, cpp: cppInst, rust: rustInst, zig: zigInst, swift: swiftInst };
+  return fibModules;
+}
+
 // --- Real LLVM 22 Clang / Clang++ / wasm-ld in WebAssembly (@yowasp/clang)
 let yowaspClang = null;
 const clangCache = new Map();
@@ -412,15 +605,15 @@ async function ensureYowaspClang(emit) {
   return yowaspClang;
 }
 
-async function compileWithRealClang(lang, src, emit) {
-  const cacheKey = `${lang}:${src}`;
+async function compileWithRealClang(lang, src, emit, exportOverride, importsOverride) {
+  const exportName = exportOverride || (lang === "cpp" ? "cpp_hop" : "c_hop");
+  const cacheKey = `${lang}:${exportName}:${src}`;
   if (clangCache.has(cacheKey)) return { instance: clangCache.get(cacheKey), ms: 0 };
 
   const clangPkg = await ensureYowaspClang(emit);
   const t0 = performance.now();
   const isCpp = lang === "cpp";
-  const fileName = isCpp ? "hop.cc" : "hop.c";
-  const exportName = isCpp ? "cpp_hop" : "c_hop";
+  const fileName = isCpp ? "module.cc" : "module.c";
   const tool = isCpp ? "clang++" : "clang";
 
   const dec = new TextDecoder();
@@ -440,7 +633,7 @@ async function compileWithRealClang(lang, src, emit) {
   let objOut;
   try {
     objOut = await clangPkg.commands[tool](
-      ["-target", "wasm32-unknown-unknown", "-Os", "-fno-builtin", ...(isCpp ? ["-fno-exceptions", "-fno-rtti"] : []), "-c", fileName, "-o", "hop.o"],
+      ["-target", "wasm32-unknown-unknown", "-Os", "-fno-builtin", ...(isCpp ? ["-fno-exceptions", "-fno-rtti"] : []), "-c", fileName, "-o", "module.o"],
       { [fileName]: src },
       { stderr: onStderr, fetchProgress: onProgress }
     );
@@ -453,8 +646,8 @@ async function compileWithRealClang(lang, src, emit) {
   let wasmOut;
   try {
     wasmOut = await clangPkg.commands["wasm-ld"](
-      ["--no-entry", "--allow-undefined", `--export=${exportName}`, "hop.o", "-o", "hop.wasm"],
-      { "hop.o": objOut["hop.o"] },
+      ["--no-entry", "--allow-undefined", `--export=${exportName}`, "module.o", "-o", "module.wasm"],
+      { "module.o": objOut["module.o"] },
       { stderr: onStderr }
     );
   } catch (err) {
@@ -462,7 +655,7 @@ async function compileWithRealClang(lang, src, emit) {
     throw new Error(`wasm-ld failed:\n${stderrText || err.message}`);
   }
 
-  const { instance } = await WebAssembly.instantiate(wasmOut["hop.wasm"], wasmEnvImports);
+  const { instance } = await WebAssembly.instantiate(wasmOut["module.wasm"], importsOverride || wasmEnvImports);
   clangCache.set(cacheKey, instance);
   return { instance, ms: Math.round(performance.now() - t0) };
 }
@@ -661,6 +854,102 @@ function prepareJsHop(jsSrc) {
   };
 }
 
+let goFibDefaultReady = false;
+let lastGoFibSource = null;
+
+async function startGoFibWasm(wasmBytes) {
+  ensureWasmExec();
+  const go = new Go();
+  let resolveReady;
+  const readyPromise = new Promise((r) => { resolveReady = r; });
+  globalThis.onGoFibReady = resolveReady;
+  const { instance } = await WebAssembly.instantiate(wasmBytes, go.importObject);
+  go.run(instance).catch((err) => console.error("Go Fib WASM runtime exited:", err));
+  await readyPromise;
+}
+
+async function ensurePrebuiltGoFib(emit) {
+  if (goFibDefaultReady && lastGoFibSource === null) return;
+  const sizes = await getSizes();
+  const total = sizes["go_fib.wasm"] || 0;
+  let got = 0;
+  const bytes = await fetchBytes(new URL("go_fib.wasm", baseUrl), (n) => {
+    got += n;
+    emit({ type: "status", text: `Loading Go 1.27 Fibonacci WASM · ${(got / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB`, progress: total ? Math.min(got / total, 1) : -1 });
+  });
+  emit({ type: "status", text: "Starting Go 1.27 Fibonacci WASM runtime…", progress: -1 });
+  await startGoFibWasm(bytes);
+  goFibDefaultReady = true;
+  lastGoFibSource = null;
+}
+
+async function compileAndStartGoFib(src, emit) {
+  if (lastGoFibSource === src && typeof globalThis.polyglotGoFib === "function") return 0;
+  const tc = await ensureGoCompiler(emit);
+  const t0 = performance.now();
+  memfs.removeTree("/work"); memfs.removeTree("/tmp");
+  memfs.mkdirAll("/work"); memfs.mkdirAll("/tmp"); memfs.mkdirAll("/home");
+  memfs.writeFile("/work/main.go", new TextEncoder().encode(src));
+  memfs.cwd = "/work";
+
+  emit({ type: "status", text: "Compiling Go Fibonacci with real cmd/compile.wasm…", progress: -1 });
+  let r = await runGoTool(tc.compile, ["compile", "-o", "/work/main.a", "-p", "main", "-complete", "-c=1", "-nolocalimports", "-trimpath", "/work=>", "-importcfg", "/pkg/importcfg", "-pack", "main.go"]);
+  if (r.exitCode !== 0) throw new Error(`Go compile failed:\n${r.output}`);
+
+  emit({ type: "status", text: "Linking Go Fibonacci with real cmd/link.wasm…", progress: -1 });
+  r = await runGoTool(tc.link, ["link", "-o", "/work/main.wasm", "-importcfg", "/pkg/importcfg", "-buildmode=exe", "-s", "-w", "/work/main.a"]);
+  if (r.exitCode !== 0) throw new Error(`Go link failed:\n${r.output}`);
+
+  const wasmBytes = memfs.readFile("/work/main.wasm").slice();
+  memfs.removeTree("/work/main.a"); memfs.removeTree("/work/main.wasm");
+  await startGoFibWasm(wasmBytes);
+  lastGoFibSource = src;
+  return Math.round(performance.now() - t0);
+}
+
+async function preparePythonFib(pySrc, emit) {
+  const pyodide = await ensurePyodide(emit);
+  const wrapper = `
+import js
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class FibResult:
+    value: int
+    calls: int
+
+def java_fib(n: int) -> FibResult:
+    r = js.wasmJavaFib(int(n))
+    return FibResult(int(r.value), int(r.calls))
+
+${pySrc}
+
+def _polyglot_py_fib(n):
+    n = int(n)
+    js.wasmFibEnter(7, n)
+    res = py_fib(n)
+    js.wasmFibExit(7, n, int(res.value))
+    return [int(res.value), int(res.calls)]
+`;
+  pyodide.runPython(wrapper);
+  return pyodide.globals.get("_polyglot_py_fib");
+}
+
+function prepareJsFib(jsSrc) {
+  const factory = new Function("rust_fib", `
+    ${jsSrc}
+    return js_fib;
+  `);
+  const rustFibWrapper = (n) => unpackFib(fibModules.rust.exports.rust_fib(n));
+  const userJsFib = factory(rustFibWrapper);
+  return (n) => {
+    fibHostEnter(2, n);
+    const res = userJsFib(n);
+    fibHostExit(2, n, res.value);
+    return res;
+  };
+}
+
 self.onmessage = async (e) => {
   const msg = e.data;
   if (msg.type === "attach_jvm") {
@@ -670,6 +959,82 @@ self.onmessage = async (e) => {
     self.postMessage({ type: "jvm_attached" });
     return;
   }
+
+  if (msg.type === "run_fib") {
+    const { id, n, sources, modified } = msg;
+    const emit = (m) => self.postMessage({ ...m, id });
+    try {
+      let buildMs = 0;
+      await ensureFibModules(emit);
+      const runtimeOverrides = {};
+
+      let cFib = fibModules.c.exports.c_fib;
+      if (modified.c) {
+        const { instance, ms } = await compileWithRealClang("c", sources.c, emit, "c_fib", fibWasmImports);
+        buildMs += ms;
+        cFib = instance.exports.c_fib;
+        runtimeOverrides[0] = "Live LLVM 22 clang + wasm-ld (c_fib)";
+      }
+
+      let cppFib = fibModules.cpp.exports.cpp_fib;
+      if (modified.cpp) {
+        const { instance, ms } = await compileWithRealClang("cpp", sources.cpp, emit, "cpp_fib", fibWasmImports);
+        buildMs += ms;
+        cppFib = instance.exports.cpp_fib;
+        runtimeOverrides[1] = "Live LLVM 22 clang++ + wasm-ld (cpp_fib)";
+      }
+
+      if (modified.go) {
+        buildMs += await compileAndStartGoFib(sources.go, emit);
+        runtimeOverrides[5] = "Live Go 1.27 (cmd/compile.wasm + cmd/link.wasm)";
+      } else {
+        await ensurePrebuiltGoFib(emit);
+      }
+
+      const pyFib = await preparePythonFib(sources.python, emit);
+      const jsFib = prepareJsFib(sources.javascript);
+
+      emit({ type: "status", text: `Running 9-language mutual-recursive c_fib(${n})…`, progress: -1 });
+
+      activeFib = {
+        depth: 0,
+        maxDepth: 0,
+        counts: new Array(9).fill(0),
+        stack: [],
+        events: [],
+        lines: [],
+        cFib,
+        cppFib,
+        jsFib,
+        pyFib,
+        runtimeOverrides,
+      };
+
+      const t0 = performance.now();
+      const result = unpackFib(cFib(n));
+      const runMs = +(performance.now() - t0).toFixed(2);
+      const snapshot = activeFib;
+      activeFib = null;
+
+      emit({
+        type: "done_fib",
+        n,
+        value: result.value,
+        totalCalls: result.calls,
+        maxDepth: snapshot.maxDepth,
+        counts: snapshot.counts,
+        events: snapshot.events,
+        trace: snapshot.lines.join("\n"),
+        buildMs,
+        runMs,
+      });
+    } catch (err) {
+      activeFib = null;
+      emit({ type: "error", message: String((err && err.message) || err) });
+    }
+    return;
+  }
+
   if (msg.type !== "run") return;
 
   const { id, chain, initialValue, sources, modified } = msg;

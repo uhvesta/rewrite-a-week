@@ -33,11 +33,9 @@ fi
 echo "build-playground: Bazel WASM modules (C, C++, Rust, Zig, Swift)" >&2
 bazel build "${BAZEL_FLAGS[@]}" //wasm:all_wasm_modules
 
-cp -L bazel-bin/wasm/c_hop.wasm "${OUT}/c_hop.wasm"
-cp -L bazel-bin/wasm/cpp_hop.wasm "${OUT}/cpp_hop.wasm"
-cp -L bazel-bin/wasm/rust_hop.wasm "${OUT}/rust_hop.wasm"
-cp -L bazel-bin/wasm/zig_hop.wasm "${OUT}/zig_hop.wasm"
-cp -L bazel-bin/wasm/swift_hop.wasm "${OUT}/swift_hop.wasm"
+for m in c_hop cpp_hop rust_hop zig_hop swift_hop c_fib cpp_fib rust_fib zig_fib swift_fib; do
+  cp -L "bazel-bin/wasm/${m}.wasm" "${OUT}/${m}.wasm"
+done
 chmod 644 "${OUT}"/*.wasm
 
 # Hermetic Go from Bazel's @rules_go SDK.
@@ -48,11 +46,12 @@ go_cmd() {
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 
-echo "build-playground: prebuilt Go hop (go_hop.wasm) + wasm_exec.js" >&2
+echo "build-playground: prebuilt Go modules (go_hop.wasm + go_fib.wasm) + wasm_exec.js" >&2
 GOOS=js GOARCH=wasm go_cmd build -trimpath -ldflags="-s -w" -o "${OUT}/go_hop.wasm" ./wasm/go/go_hop.go
+GOOS=js GOARCH=wasm go_cmd build -trimpath -ldflags="-s -w" -o "${OUT}/go_fib.wasm" ./wasm/go/go_fib.go
 GOROOT_DIR="$(go_cmd env GOROOT)"
 cp "${GOROOT_DIR}/lib/wasm/wasm_exec.js" "${OUT}/wasm_exec.js"
-chmod 644 "${OUT}/wasm_exec.js" "${OUT}/go_hop.wasm"
+chmod 644 "${OUT}/wasm_exec.js" "${OUT}/go_hop.wasm" "${OUT}/go_fib.wasm"
 
 PACKAGES=(
   errors fmt math sort strconv strings syscall/js
@@ -90,6 +89,12 @@ files = [
     "zig_hop.wasm",
     "swift_hop.wasm",
     "go_hop.wasm",
+    "c_fib.wasm",
+    "cpp_fib.wasm",
+    "rust_fib.wasm",
+    "zig_fib.wasm",
+    "swift_fib.wasm",
+    "go_fib.wasm",
     "compile.wasm.gz",
     "link.wasm.gz",
     "gopkg.bin.gz",

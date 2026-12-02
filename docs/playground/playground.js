@@ -55,6 +55,241 @@ const LANGUAGES = [
 const LANG_BY_ID = Object.fromEntries(LANGUAGES.map((l) => [l.id, l]));
 const LANG_BY_KEY = Object.fromEntries(LANGUAGES.map((l) => [l.key, l]));
 
+// Ring order for 9-language direct mutual-recursive Fibonacci:
+// C -> C++ -> JavaScript -> Rust -> Zig -> Swift -> Go -> Python -> Java -> C
+const FIB_RING = [
+  { fibId: 0, uiId: 0, key: "c",          fn: "c_fib",       calls: "cpp_fib" },
+  { fibId: 1, uiId: 1, key: "cpp",        fn: "cpp_fib",     calls: "js_fib" },
+  { fibId: 2, uiId: 7, key: "javascript", fn: "js_fib",      calls: "rust_fib" },
+  { fibId: 3, uiId: 2, key: "rust",       fn: "rust_fib",    calls: "zig_fib" },
+  { fibId: 4, uiId: 3, key: "zig",        fn: "zig_fib",     calls: "swift_fib" },
+  { fibId: 5, uiId: 4, key: "swift",      fn: "swift_fib",   calls: "go_fib" },
+  { fibId: 6, uiId: 5, key: "go",         fn: "go_fib",      calls: "py_fib" },
+  { fibId: 7, uiId: 6, key: "python",     fn: "py_fib",      calls: "JavaFib.fib" },
+  { fibId: 8, uiId: 8, key: "java",       fn: "JavaFib.fib", calls: "c_fib" },
+];
+
+const FIB_DEFAULT_SOURCES = {
+  c: `// 1. C -> directly calls C++'s cpp_fib(n)
+// Live-editable! Editing this compiles with REAL LLVM 22 clang + wasm-ld.
+#include <stdint.h>
+
+typedef struct { int32_t value; int32_t calls; } FibResult;
+
+static inline uint64_t pack(FibResult r) {
+    return ((uint64_t)(uint32_t)r.calls << 32) | (uint64_t)(uint32_t)r.value;
+}
+static inline FibResult unpack(uint64_t bits) {
+    FibResult r = { (int32_t)(uint32_t)bits, (int32_t)(uint32_t)(bits >> 32) };
+    return r;
+}
+
+extern uint64_t cpp_fib(int32_t n);
+extern void fib_enter(int32_t lang_id, int32_t n);
+extern void fib_exit(int32_t lang_id, int32_t n, int32_t value);
+
+uint64_t c_fib(int32_t n) {
+    fib_enter(0, n);
+    FibResult res;
+    if (n <= 1) {
+        res = (FibResult){ n, 1 };
+    } else {
+        FibResult a = unpack(cpp_fib(n - 1));
+        FibResult b = unpack(cpp_fib(n - 2));
+        res = (FibResult){ a.value + b.value, a.calls + b.calls + 1 };
+    }
+    fib_exit(0, n, res.value);
+    return pack(res);
+}
+`,
+  cpp: `// 2. C++ -> DIRECTLY calls JavaScript's js_fib(n)!
+// Live-editable! Editing this compiles with REAL LLVM 22 clang++ + wasm-ld.
+#include <stdint.h>
+
+struct FibResult { int32_t value; int32_t calls; };
+
+static inline uint64_t pack(FibResult r) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(r.calls)) << 32) |
+           static_cast<uint64_t>(static_cast<uint32_t>(r.value));
+}
+static inline FibResult unpack(uint64_t bits) {
+    return FibResult{
+        static_cast<int32_t>(static_cast<uint32_t>(bits)),
+        static_cast<int32_t>(static_cast<uint32_t>(bits >> 32)),
+    };
+}
+
+extern "C" uint64_t js_fib(int32_t n); // Direct C++ -> JavaScript call!
+extern "C" void fib_enter(int32_t lang_id, int32_t n);
+extern "C" void fib_exit(int32_t lang_id, int32_t n, int32_t value);
+
+extern "C" uint64_t cpp_fib(int32_t n) {
+    fib_enter(1, n);
+    FibResult res;
+    if (n <= 1) {
+        res = FibResult{n, 1};
+    } else {
+        FibResult a = unpack(js_fib(n - 1));
+        FibResult b = unpack(js_fib(n - 2));
+        res = FibResult{a.value + b.value, a.calls + b.calls + 1};
+    }
+    fib_exit(1, n, res.value);
+    return pack(res);
+}
+`,
+  javascript: `// 3. JavaScript -> called directly BY C++ (cpp_fib), directly calls Rust (rust_fib)!
+// Live-editable! Runs natively in your browser JS engine.
+function js_fib(n) {
+  if (n <= 1) return { value: n, calls: 1 };
+  const a = rust_fib(n - 1);
+  const b = rust_fib(n - 2);
+  return { value: a.value + b.value, calls: a.calls + b.calls + 1 };
+}
+`,
+  rust: `// 4. Rust -> directly calls Zig's zig_fib(n) (compiled by Bazel @rules_rust wasm32)
+#[derive(Copy, Clone)]
+struct FibResult { value: i32, calls: i32 }
+
+enum FibExpr {
+    Base(i32),
+    Sum(FibResult, FibResult),
+}
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn zig_fib(n: i32) -> u64;
+    fn fib_enter(lang_id: i32, n: i32);
+    fn fib_exit(lang_id: i32, n: i32, value: i32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_fib(n: i32) -> u64 {
+    unsafe { fib_enter(3, n) };
+    let expr = if n <= 1 {
+        FibExpr::Base(n)
+    } else {
+        FibExpr::Sum(unpack(unsafe { zig_fib(n - 1) }), unpack(unsafe { zig_fib(n - 2) }))
+    };
+    let res = match expr {
+        FibExpr::Base(v) => FibResult { value: v, calls: 1 },
+        FibExpr::Sum(a, b) => FibResult { value: a.value + b.value, calls: a.calls + b.calls + 1 },
+    };
+    unsafe { fib_exit(3, n, res.value) };
+    pack(res)
+}
+`,
+  zig: `// 5. Zig -> directly calls Swift's swift_fib(n) (compiled by Bazel @rules_zig wasm32)
+const FibResult = struct { value: i32, calls: i32 };
+
+const FibNode = union(enum) {
+    base: i32,
+    sum: struct { a: FibResult, b: FibResult },
+};
+
+extern "env" fn swift_fib(n: i32) callconv(.c) u64;
+extern "env" fn fib_enter(lang_id: i32, n: i32) callconv(.c) void;
+extern "env" fn fib_exit(lang_id: i32, n: i32, value: i32) callconv(.c) void;
+
+export fn zig_fib(n: i32) callconv(.c) u64 {
+    fib_enter(4, n);
+    const node: FibNode = if (n <= 1)
+        .{ .base = n }
+    else
+        .{ .sum = .{ .a = unpack(swift_fib(n - 1)), .b = unpack(swift_fib(n - 2)) } };
+
+    const res: FibResult = switch (node) {
+        .base => |v| .{ .value = v, .calls = 1 },
+        .sum => |s| .{ .value = s.a.value + s.b.value, .calls = s.a.calls + s.b.calls + 1 },
+    };
+    fib_exit(4, n, res.value);
+    return pack(res);
+}
+`,
+  swift: `// 6. Embedded Swift 6.4.2 -> directly calls Go's go_fib(n) (compiled by Bazel swiftc wasm32)
+@_extern(wasm, module: "env", name: "go_fib")
+func go_fib(_ n: Builtin.Int32) -> Builtin.Int64
+
+@_expose(wasm, "swift_fib")
+public func swiftFib(_ n: Builtin.Int32) -> Builtin.Int64 {
+    fib_enter(5, n)
+    if n <= 1 {
+        fib_exit(5, n, n)
+        return pack(value: n, calls: 1)
+    }
+    let a = unpack(go_fib(n - 1))
+    let b = unpack(go_fib(n - 2))
+    let val = a.value + b.value
+    fib_exit(5, n, val)
+    return pack(value: val, calls: a.calls + b.calls + 1)
+}
+`,
+  go: `// 7. Go -> directly calls Python's py_fib(n)!
+// Live-editable! Editing this compiles with REAL Go 1.27 cmd/compile.wasm + cmd/link.wasm.
+package main
+
+import "syscall/js"
+
+type FibResult struct {
+\tValue int
+\tCalls int
+}
+
+func goFib(n int) FibResult {
+\tjs.Global().Call("wasmFibEnter", 6, n)
+\tvar res FibResult
+\tif n <= 1 {
+\t\tres = FibResult{Value: n, Calls: 1}
+\t} else {
+\t\taObj := js.Global().Call("wasmPyFib", n-1)
+\t\tbObj := js.Global().Call("wasmPyFib", n-2)
+\t\tres = FibResult{
+\t\t\tValue: aObj.Get("value").Int() + bObj.Get("value").Int(),
+\t\t\tCalls: aObj.Get("calls").Int() + bObj.Get("calls").Int() + 1,
+\t\t}
+\t}
+\tjs.Global().Call("wasmFibExit", 6, n, res.Value)
+\treturn res
+}
+
+func main() {
+\tfn := js.FuncOf(func(this js.Value, args []js.Value) any {
+\t\tres := goFib(args[0].Int())
+\t\treturn map[string]any{"value": res.Value, "calls": res.Calls}
+\t})
+\tjs.Global().Set("polyglotGoFib", fn)
+\tif ready := js.Global().Get("onGoFibReady"); ready.Type() == js.TypeFunction {
+\t\tready.Invoke()
+\t}
+\tselect {}
+}
+`,
+  python: `# 8. Python -> directly calls Java's JavaFib.fib(n) in OpenJDK 27!
+# Live-editable! Runs in real CPython WebAssembly (Pyodide).
+# Available: @dataclass class FibResult(value: int, calls: int) and java_fib(n) -> FibResult
+def py_fib(n: int) -> FibResult:
+    if n <= 1:
+        return FibResult(n, 1)
+    a = java_fib(n - 1)
+    b = java_fib(n - 2)
+    return FibResult(a.value + b.value, a.calls + b.calls + 1)
+`,
+  java: `// 9. Java (OpenJDK 27 HotSpot Zero VM) -> directly calls C's c_fib(n), closing the 9-language ring!
+// Live-editable! Compiled with real OpenJDK 27 javac in WebAssembly.
+public final class JavaFib {
+    public record FibResult(int value, int calls) {}
+
+    public static FibResult fib(int n) throws Exception {
+        if (n <= 1) {
+            return new FibResult(n, 1);
+        }
+        FibResult a = PolyglotDriver.callCFib(n - 1);
+        FibResult b = PolyglotDriver.callCFib(n - 2);
+        return new FibResult(a.value() + b.value(), a.calls() + b.calls() + 1);
+    }
+}
+`,
+};
+
 const DEFAULT_SOURCES = {
   javascript: `// Live-editable! Discriminated union: { tag: "int", value } | { tag: "pair", a, b } | { tag: "ratio", num, den }
 function transform(v) {
@@ -357,7 +592,7 @@ const runner = {
     }
   },
 
-  async ensureJvmAttached(javaSource, id, onMessage) {
+  async ensureJvmAttached(javaSource, javaFibSource, id, onMessage) {
     if (!self.crossOriginIsolated) {
       throw new Error(
         "Real OpenJDK 27 (browser-jvm) requires SharedArrayBuffer (cross-origin isolation). " +
@@ -389,7 +624,7 @@ const runner = {
       await waitAttach;
     }
 
-    // Compile PolyglotHop.java with real OpenJDK 27 javac and boot HotSpot Zero VM
+    // Compile PolyglotHop.java + JavaFib.java with real OpenJDK 27 javac and boot HotSpot Zero VM
     return new Promise((resolve, reject) => {
       const onMsg = (e) => {
         const m = e.data;
@@ -405,7 +640,7 @@ const runner = {
         }
       };
       this.jvmWorker.addEventListener("message", onMsg);
-      this.jvmWorker.postMessage({ type: "prepare", id, javaSource });
+      this.jvmWorker.postMessage({ type: "prepare", id, javaSource, javaFibSource });
     });
   },
 
@@ -415,12 +650,18 @@ const runner = {
       try {
         await this.ensureWorkers();
         let jvmBuildMs = 0;
-        if (payload.chain.includes(8)) {
-          const prep = await this.ensureJvmAttached(payload.sources.java, id, onMessage);
+        const needsJava = payload.mode === "fib" ? payload.n >= 9 : payload.chain.includes(8);
+        if (needsJava) {
+          const prep = await this.ensureJvmAttached(
+            payload.javaHopSource,
+            payload.javaFibSource,
+            id,
+            onMessage
+          );
           jvmBuildMs = prep.buildMs || 0;
         }
         this.handlers.set(id, (msg) => {
-          if (msg.type === "done") {
+          if (msg.type === "done" || msg.type === "done_fib") {
             msg.buildMs = (msg.buildMs || 0) + jvmBuildMs;
             this.handlers.delete(id);
           } else if (msg.type === "error") {
@@ -428,7 +669,7 @@ const runner = {
           }
           onMessage(msg);
         });
-        this.worker.postMessage({ type: "run", id, ...payload });
+        this.worker.postMessage({ type: payload.mode === "fib" ? "run_fib" : "run", id, ...payload });
       } catch (err) {
         onMessage({ type: "error", message: String((err && err.message) || err) });
       }
@@ -467,13 +708,41 @@ function mount(root) {
 
   ensureCrossOriginIsolation();
 
+  let appMode = "fib"; // "fib" (default: 9-lang direct mutual recursion) | "chain" (custom chain lab)
   let chain = [...PRESETS[0].chain];
-  let activeTab = "javascript";
-  const sources = { ...DEFAULT_SOURCES };
+  let activeTab = "cpp"; // Start on C++ so users immediately see C++ directly calling js_fib!
+  const chainSources = { ...DEFAULT_SOURCES };
+  const fibSources = { ...FIB_DEFAULT_SOURCES };
   let runningId = null;
 
+  const activeSources = () => (appMode === "fib" ? fibSources : chainSources);
+  const activeDefaults = () => (appMode === "fib" ? FIB_DEFAULT_SOURCES : DEFAULT_SOURCES);
+
   root.innerHTML = `
-    <div class="pg-toolbar">
+    <div class="pg-modebar" role="tablist" aria-label="Playground mode">
+      <button type="button" class="pg-mode-btn is-active" data-mode="fib">
+        Fibonacci <span class="pg-mode-sub">9-Lang Direct Recursion (C → C++ → JS → Rust → Zig → Swift → Go → Py → Java ↺ C)</span>
+      </button>
+      <button type="button" class="pg-mode-btn" data-mode="chain">
+        Custom Chain Lab <span class="pg-mode-sub">Build any order · Tagged Unions · 9x9 matrix</span>
+      </button>
+    </div>
+
+    <div class="pg-toolbar pg-toolbar--fib">
+      <label class="pg-field">Compute <code>c_fib(n)</code>
+        <input type="number" class="pg-fib-n" value="10" min="0" max="12" aria-label="Fibonacci n">
+      </label>
+      <div class="pg-fib-presets">
+        <button type="button" class="pg-fib-quick" data-n="5">n=5 (5)</button>
+        <button type="button" class="pg-fib-quick" data-n="8">n=8 (21 · fast, no JVM)</button>
+        <button type="button" class="pg-fib-quick" data-n="9">n=9 (34 · all 9 langs)</button>
+        <button type="button" class="pg-fib-quick is-active" data-n="10">n=10 (55 · wraps Java→C!)</button>
+      </div>
+      <span class="pg-spacer"></span>
+      <button type="button" class="md-button md-button--primary pg-runbtn" title="Shift+Ctrl/Cmd+Enter">Run c_fib(10)</button>
+    </div>
+
+    <div class="pg-toolbar pg-toolbar--chain" hidden>
       <label class="pg-field">Preset
         <select class="pg-preset">${PRESETS.map((p, i) => `<option value="${i}">${p.title}</option>`).join("")}</select>
       </label>
@@ -484,10 +753,27 @@ function mount(root) {
       <button type="button" class="md-button pg-reverse" title="Reverse chain order">Reverse</button>
       <button type="button" class="md-button pg-shuffle" title="Randomize a 9-language permutation">Shuffle 9</button>
       <button type="button" class="md-button pg-share" title="Copy a shareable link">Share</button>
-      <button type="button" class="md-button md-button--primary pg-runbtn" title="Shift+Ctrl/Cmd+Enter">Run Chain</button>
+      <button type="button" class="md-button md-button--primary pg-runbtn-chain" title="Shift+Ctrl/Cmd+Enter">Run Chain</button>
     </div>
 
-    <div class="pg-chain-box">
+    <div class="pg-chain-box pg-fib-ring-box">
+      <div class="pg-chain-header">
+        <span class="pg-chain-title">Direct Mutual-Recursion Ring — every language calls the next language's function directly (no central hub)</span>
+      </div>
+      <div class="pg-chips pg-fib-chips">
+        ${FIB_RING.map((item, idx) => {
+          const l = LANG_BY_ID[item.uiId];
+          return `
+            <span class="pg-chip pg-fib-chip" style="--lang-color:${l.color}" data-idx="${item.fibId}" data-key="${item.key}" title="Click to inspect ${l.name} (${item.fn} → ${item.calls})">
+              <span class="pg-chip-step">${idx + 1}</span>
+              <span class="pg-chip-name">${l.short}</span>
+              <code class="pg-chip-fn">${item.fn}()</code>
+            </span>${idx < FIB_RING.length - 1 ? `<span class="pg-arrow">→</span>` : `<span class="pg-arrow pg-arrow--wrap" title="Java wraps back around to C!">↺ c_fib()</span>`}`;
+        }).join("")}
+      </div>
+    </div>
+
+    <div class="pg-chain-box pg-custom-chain-box" hidden>
       <div class="pg-chain-header">
         <span class="pg-chain-title">FFI Call Chain (<span class="pg-hop-count">9</span> hops · <span class="pg-unique-count">9</span>/9 languages)</span>
         <div class="pg-add-palette">
@@ -496,7 +782,7 @@ function mount(root) {
           <button type="button" class="pg-clear-chain" title="Clear chain">Clear</button>
         </div>
       </div>
-      <div class="pg-chips"></div>
+      <div class="pg-chips pg-custom-chips"></div>
     </div>
 
     <div class="pg-tabs" role="tablist">
@@ -513,7 +799,7 @@ function mount(root) {
     <div class="pg-editor"></div>
 
     <div class="pg-status-row">
-      <div class="pg-status">Ready. Click <strong>Run Chain</strong> to execute all languages with real WebAssembly toolchains.</div>
+      <div class="pg-status">Ready. Click <strong>Run c_fib(10)</strong> to run mutual-recursive Fibonacci across all 9 real WebAssembly toolchains (notice C++ directly calling <code>js_fib</code>!).</div>
     </div>
     <div class="pg-progress" hidden><div class="pg-progress-fill"></div></div>
 
@@ -574,7 +860,7 @@ function mount(root) {
   const view = new EditorView({
     parent: $(".pg-editor"),
     state: EditorState.create({
-      doc: sources[activeTab],
+      doc: activeSources()[activeTab],
       extensions: [
         basicSetup,
         langSlot.of(LANG_BY_KEY[activeTab].cmLang()),
@@ -582,7 +868,7 @@ function mount(root) {
         themeSlot.of(isDark() ? oneDark : []),
         EditorView.updateListener.of((upd) => {
           if (upd.docChanged && LANG_BY_KEY[activeTab].editable) {
-            sources[activeTab] = upd.state.doc.toString();
+            activeSources()[activeTab] = upd.state.doc.toString();
             updateEditorMeta();
           }
         }),
@@ -600,14 +886,14 @@ function mount(root) {
   });
   themeObserver.observe(document.body, { attributes: true, attributeFilter: ["data-md-color-scheme"] });
 
-  const isModified = (key) => sources[key] !== DEFAULT_SOURCES[key];
+  const isModified = (key) => activeSources()[key] !== activeDefaults()[key];
 
   function updateEditorMeta() {
     const meta = LANG_BY_KEY[activeTab];
     const mod = isModified(activeTab);
     let note = `${meta.badge}`;
     if (meta.editable) {
-      note += mod ? " · Modified (will compile/run with real WASM toolchain)" : " · Editable — edit source and click Run Chain";
+      note += mod ? " · Modified (will compile/run with real WASM toolchain)" : " · Editable — edit source and click Run";
     } else {
       note += " · Compiled hermetically by Bazel to WebAssembly";
     }
@@ -625,7 +911,7 @@ function mount(root) {
     activeTab = key;
     const meta = LANG_BY_KEY[key];
     view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: sources[key] },
+      changes: { from: 0, to: view.state.doc.length, insert: activeSources()[key] },
       effects: [
         langSlot.reconfigure(meta.cmLang()),
         readOnlySlot.reconfigure(EditorState.readOnly.of(!meta.editable)),
@@ -634,12 +920,22 @@ function mount(root) {
     updateEditorMeta();
   }
 
+  function setMode(nextMode) {
+    appMode = nextMode;
+    for (const b of $$(".pg-mode-btn")) b.classList.toggle("is-active", b.dataset.mode === appMode);
+    $(".pg-toolbar--fib").hidden = appMode !== "fib";
+    $(".pg-toolbar--chain").hidden = appMode !== "chain";
+    $(".pg-fib-ring-box").hidden = appMode !== "fib";
+    $(".pg-custom-chain-box").hidden = appMode !== "chain";
+    selectTab(activeTab);
+  }
+
   function renderChips() {
     const unique = new Set(chain).size;
     $(".pg-hop-count").textContent = String(chain.length);
     $(".pg-unique-count").textContent = String(unique);
 
-    const container = $(".pg-chips");
+    const container = $(".pg-custom-chips");
     if (chain.length === 0) {
       container.innerHTML = `<span class="pg-empty">Empty chain — click any +Language button above to add hops.</span>`;
       return;
@@ -696,8 +992,9 @@ function mount(root) {
       }
     }
 
-    // Highlight the active chip in the top chain bar too!
-    for (const chip of $$(".pg-chip")) {
+    // Highlight the active chip in the top chain/ring bar too!
+    const chipSel = appMode === "fib" ? ".pg-fib-chip" : ".pg-custom-chips .pg-chip";
+    for (const chip of $$(chipSel)) {
       const idx = Number(chip.dataset.idx);
       chip.classList.toggle("is-current", idx === ev.step);
       chip.classList.toggle("is-on-stack", activeFrames.some((f) => f.step === idx));
@@ -714,7 +1011,7 @@ function mount(root) {
         ? (f.returning ? "pg-box is-top is-returning" : "pg-box is-top is-calling")
         : "pg-box is-waiting";
       const statusBadge = isTop
-        ? (f.returning ? `▲ RETURNING ${f.returnedVal}` : (f.calleeLang ? `▼ CALLING ${f.calleeLang}` : "★ DEEPEST FRAME (base case)"))
+        ? (f.returning ? `▲ RETURNING ${f.returnedVal}` : (f.calleeLang ? `▼ CALLING ${f.calleeLang}` : "★ BASE CASE (deepest frame)"))
         : `⏸ paused on stack, awaiting ${activeFrames[i + 1].lang}`;
       return `
         <div class="${cls}" style="--lang-color:${l.color}" data-jump-key="${f.key}">
@@ -733,10 +1030,11 @@ function mount(root) {
 
     // Render Right-Side Hop Inspector Card
     const l = LANG_BY_ID[ev.langId];
+    const isFib = ev.mode === "fib";
     if (ev.kind === "enter") {
       const nextLine = ev.calleeLang
         ? `Then pushes a new frame by calling <strong>${ev.calleeLang}</strong> while keeping <strong>${ev.lang}</strong> suspended on the stack.`
-        : `This is the <strong>deepest frame (depth ${ev.depth})</strong> — no next hop, so the stack now unwinds back up to <strong>${ev.callerLang}</strong>.`;
+        : `Reached a <strong>base case (depth ${ev.depth})</strong> — returning directly back up to <strong>${ev.callerLang}</strong>.`;
       $(".pg-hop-detail").innerHTML = `
         <div class="pg-detail-banner pg-detail-banner--enter" style="--lang-color:${l.color}">
           <span class="pg-detail-pill">CALL · DEPTH ${ev.depth}</span>
@@ -746,15 +1044,15 @@ function mount(root) {
         <div class="pg-detail-row"><span class="pg-dk">FFI Bridge</span><span class="pg-dv"><code>${ev.bridge}</code></span></div>
         <div class="pg-adt-flow">
           <div class="pg-adt-card">
-            <div class="pg-adt-label">Input ADT</div>
+            <div class="pg-adt-label">${isFib ? "Incoming Call" : "Input ADT"}</div>
             <div class="pg-adt-val">${ev.before}</div>
-            <div class="pg-adt-wire">tag=${ev.bTag} (${TAG_NAMES[ev.bTag]}) · ${ev.bHex}</div>
+            <div class="pg-adt-wire">${isFib ? ev.bHex : `tag=${ev.bTag} (${TAG_NAMES[ev.bTag]}) · ${ev.bHex}`}</div>
           </div>
           <div class="pg-adt-arrow">⇒</div>
           <div class="pg-adt-card pg-adt-card--after">
-            <div class="pg-adt-label">Transformed by ${ev.lang}</div>
+            <div class="pg-adt-label">${isFib ? `Executed by ${ev.lang}` : `Transformed by ${ev.lang}`}</div>
             <div class="pg-adt-val">${ev.after}</div>
-            <div class="pg-adt-wire">tag=${ev.aTag} (${TAG_NAMES[ev.aTag]}) · ${ev.aHex}</div>
+            <div class="pg-adt-wire">${isFib ? ev.aHex : `tag=${ev.aTag} (${TAG_NAMES[ev.aTag]}) · ${ev.aHex}`}</div>
           </div>
         </div>
         <p class="pg-detail-explain">${nextLine}</p>
@@ -770,12 +1068,12 @@ function mount(root) {
         <div class="pg-detail-row"><span class="pg-dk">Returning via</span><span class="pg-dv"><code>${ev.bridge}</code></span></div>
         <div class="pg-adt-flow">
           <div class="pg-adt-card pg-adt-card--after">
-            <div class="pg-adt-label">Returned ADT Value</div>
+            <div class="pg-adt-label">${isFib ? "Returned FibResult" : "Returned ADT Value"}</div>
             <div class="pg-adt-val">${ev.value}</div>
-            <div class="pg-adt-wire">tag=${ev.fTag} (${TAG_NAMES[ev.fTag]}) · ${ev.fHex}</div>
+            <div class="pg-adt-wire">${isFib ? ev.fHex : `tag=${ev.fTag} (${TAG_NAMES[ev.fTag]}) · ${ev.fHex}`}</div>
           </div>
         </div>
-        <p class="pg-detail-explain"><strong>${ev.lang}</strong> received <code>${ev.value}</code> from deeper frames, popped its stack frame, and returned back to <strong>${ev.returnToLang}</strong>.</p>
+        <p class="pg-detail-explain"><strong>${ev.lang}</strong> popped its stack frame and returned <code>${ev.value}</code> back to <strong>${ev.returnToLang}</strong>.</p>
         <button type="button" class="md-button pg-inspect-code" data-lang-key="${ev.key}">View ${ev.lang} code in editor</button>
       `;
     }
@@ -800,14 +1098,27 @@ function mount(root) {
     }).join("");
 
     // Start the interactive stepper at the deepest peak frame so you immediately see ALL languages stacked!
-    const peakIdx = events.findIndex((e) => e.kind === "enter" && !e.calleeLang);
+    let maxD = 0;
+    let peakIdx = 0;
+    events.forEach((e, i) => {
+      if (e.kind === "enter" && e.depth > maxD) {
+        maxD = e.depth;
+        peakIdx = i;
+      }
+    });
     stopPlayback();
-    renderNestedAt(peakIdx >= 0 ? peakIdx : 0);
+    renderNestedAt(peakIdx);
   }
+
+  const updateRunBtnLabels = () => {
+    const nVal = Math.max(0, Math.min(12, Number($(".pg-fib-n").value) || 0));
+    $(".pg-runbtn").textContent = runningId ? "Stop" : `Run c_fib(${nVal})`;
+    $(".pg-runbtn-chain").textContent = runningId ? "Stop" : "Run Chain";
+  };
 
   const setRunning = (id) => {
     runningId = id;
-    $(".pg-runbtn").textContent = id ? "Stop" : "Run Chain";
+    updateRunBtnLabels();
   };
 
   function toggleRun() {
@@ -817,6 +1128,78 @@ function mount(root) {
       setStatus("Stopped.", "error");
       return;
     }
+
+    if (appMode === "fib") {
+      const n = Number($(".pg-fib-n").value);
+      if (!Number.isInteger(n) || n < 0 || n > 12) {
+        setStatus("Choose an integer n between 0 and 12 (n=10 wraps all 9 languages around Java → C!).", "error");
+        return;
+      }
+      setStatus(`Starting WebAssembly toolchains for c_fib(${n})…`, "", -1);
+      const id = runner.start(
+        {
+          mode: "fib",
+          n,
+          javaHopSource: chainSources.java,
+          javaFibSource: fibSources.java,
+          sources: {
+            c: fibSources.c,
+            cpp: fibSources.cpp,
+            go: fibSources.go,
+            python: fibSources.python,
+            javascript: fibSources.javascript,
+            java: fibSources.java,
+          },
+          modified: {
+            c: fibSources.c !== FIB_DEFAULT_SOURCES.c,
+            cpp: fibSources.cpp !== FIB_DEFAULT_SOURCES.cpp,
+            go: fibSources.go !== FIB_DEFAULT_SOURCES.go,
+            python: fibSources.python !== FIB_DEFAULT_SOURCES.python,
+            javascript: fibSources.javascript !== FIB_DEFAULT_SOURCES.javascript,
+            java: fibSources.java !== FIB_DEFAULT_SOURCES.java,
+          },
+        },
+        (msg) => {
+          if (runningId !== id) return;
+          if (msg.type === "status") {
+            setStatus(msg.text, "", msg.progress);
+          } else if (msg.type === "done_fib") {
+            setRunning(null);
+            const activeCount = msg.counts.filter((c) => c > 0).length;
+            const buildNote = msg.buildMs ? ` · compiled in ${msg.buildMs} ms` : "";
+            setStatus(
+              `c_fib(${msg.n}) = ${msg.value} · ${msg.totalCalls} direct cross-language calls across ${activeCount}/9 languages · peak depth ${msg.maxDepth}${buildNote} · ran in ${msg.runMs} ms`,
+              "ok"
+            );
+            $(".pg-results").hidden = false;
+            const breakdown = FIB_RING.map((item, i) => {
+              const l = LANG_BY_ID[item.uiId];
+              const cnt = msg.counts[i] || 0;
+              return `<span class="pg-cnt-pill ${cnt > 0 ? "" : "is-zero"}" style="--lang-color:${l.color}">${l.short}: <strong>${cnt}</strong></span>`;
+            }).join("");
+            $(".pg-summary").innerHTML =
+              `<div><strong>Result:</strong> <code>c_fib(${msg.n}) = ${msg.value}</code> · ` +
+              `<strong>Total calls:</strong> <code>${msg.totalCalls}</code> · ` +
+              `<strong>Peak live call-stack depth:</strong> <code>${msg.maxDepth}</code>` +
+              `${msg.maxDepth >= 10 ? ` <span class="pg-wrap-badge">Java → C wrap-around!</span>` : ""}</div>` +
+              `<div class="pg-cnt-row">${breakdown}</div>`;
+            renderStack(msg.events);
+            $(".pg-trace").textContent = msg.trace;
+          } else if (msg.type === "error") {
+            setRunning(null);
+            setStatus("Execution failed.", "error");
+            $(".pg-results").hidden = false;
+            $(".pg-summary").innerHTML = `<span class="pg-err-text">Error</span>`;
+            $(".pg-stack").innerHTML = "";
+            $(".pg-trace").hidden = false;
+            $(".pg-trace").textContent = msg.message;
+          }
+        }
+      );
+      setRunning(id);
+      return;
+    }
+
     if (chain.length === 0) {
       setStatus("Add at least one language to the chain first.", "error");
       return;
@@ -832,23 +1215,26 @@ function mount(root) {
     setStatus("Starting WebAssembly toolchains…", "", -1);
     const id = runner.start(
       {
+        mode: "chain",
         chain,
         initialValue: initStr,
+        javaHopSource: chainSources.java,
+        javaFibSource: fibSources.java,
         sources: {
-          c: sources.c,
-          cpp: sources.cpp,
-          go: sources.go,
-          python: sources.python,
-          javascript: sources.javascript,
-          java: sources.java,
+          c: chainSources.c,
+          cpp: chainSources.cpp,
+          go: chainSources.go,
+          python: chainSources.python,
+          javascript: chainSources.javascript,
+          java: chainSources.java,
         },
         modified: {
-          c: isModified("c"),
-          cpp: isModified("cpp"),
-          go: isModified("go"),
-          python: isModified("python"),
-          javascript: isModified("javascript"),
-          java: isModified("java"),
+          c: chainSources.c !== DEFAULT_SOURCES.c,
+          cpp: chainSources.cpp !== DEFAULT_SOURCES.cpp,
+          go: chainSources.go !== DEFAULT_SOURCES.go,
+          python: chainSources.python !== DEFAULT_SOURCES.python,
+          javascript: chainSources.javascript !== DEFAULT_SOURCES.javascript,
+          java: chainSources.java !== DEFAULT_SOURCES.java,
         },
       },
       (msg) => {
@@ -882,6 +1268,29 @@ function mount(root) {
     );
     setRunning(id);
   }
+
+  for (const btn of $$(".pg-mode-btn")) {
+    btn.addEventListener("click", () => setMode(btn.dataset.mode));
+  }
+
+  $(".pg-fib-n").addEventListener("input", () => {
+    const val = $(".pg-fib-n").value;
+    for (const q of $$(".pg-fib-quick")) q.classList.toggle("is-active", q.dataset.n === val);
+    updateRunBtnLabels();
+  });
+
+  for (const q of $$(".pg-fib-quick")) {
+    q.addEventListener("click", () => {
+      $(".pg-fib-n").value = q.dataset.n;
+      for (const b of $$(".pg-fib-quick")) b.classList.toggle("is-active", b === q);
+      updateRunBtnLabels();
+    });
+  }
+
+  $(".pg-fib-chips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".pg-fib-chip");
+    if (chip && chip.dataset.key) selectTab(chip.dataset.key);
+  });
 
   $(".pg-preset").addEventListener("change", (e) => {
     const p = PRESETS[Number(e.target.value)];
@@ -917,7 +1326,7 @@ function mount(root) {
     });
   }
 
-  $(".pg-chips").addEventListener("click", (e) => {
+  $(".pg-custom-chips").addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
     if (rm) {
       chain.splice(Number(rm.dataset.rm), 1);
@@ -936,7 +1345,7 @@ function mount(root) {
   }
 
   $(".pg-reset-src").addEventListener("click", () => {
-    sources[activeTab] = DEFAULT_SOURCES[activeTab];
+    activeSources()[activeTab] = activeDefaults()[activeTab];
     selectTab(activeTab);
   });
 
@@ -988,11 +1397,12 @@ function mount(root) {
   });
 
   $(".pg-runbtn").addEventListener("click", toggleRun);
+  $(".pg-runbtn-chain").addEventListener("click", toggleRun);
 
   $(".pg-share").addEventListener("click", async () => {
-    const payload = { chain, value: $(".pg-initval").value.trim() || "1", edits: {} };
+    const payload = { mode: "chain", chain, value: $(".pg-initval").value.trim() || "1", edits: {} };
     for (const k of ["c", "cpp", "go", "python", "javascript", "java"]) {
-      if (isModified(k)) payload.edits[k] = sources[k];
+      if (chainSources[k] !== DEFAULT_SOURCES[k]) payload.edits[k] = chainSources[k];
     }
     const url = `${location.origin}${location.pathname}#state=${encodeState(payload)}`;
     history.replaceState(null, "", url);
@@ -1008,19 +1418,20 @@ function mount(root) {
   const params = new URLSearchParams(location.hash.slice(1));
   const shared = params.get("state") && decodeState(params.get("state"));
   if (shared && Array.isArray(shared.chain)) {
+    appMode = "chain";
     chain = shared.chain.filter((n) => Number.isInteger(n) && n >= 0 && n <= 8);
     if (shared.value) $(".pg-initval").value = String(shared.value);
     if (shared.edits) {
       for (const [k, v] of Object.entries(shared.edits)) {
-        if (k in sources && LANG_BY_KEY[k].editable && typeof v === "string") {
-          sources[k] = v;
+        if (k in chainSources && LANG_BY_KEY[k].editable && typeof v === "string") {
+          chainSources[k] = v;
         }
       }
     }
   }
 
   renderChips();
-  selectTab(activeTab);
+  setMode(appMode);
 }
 
 function init() {

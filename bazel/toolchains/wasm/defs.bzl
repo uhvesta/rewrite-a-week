@@ -82,23 +82,27 @@ def _swift_wasm_module_impl(ctx):
     obj = ctx.actions.declare_file(ctx.label.name + ".o")
     out = ctx.actions.declare_file(ctx.label.name + ".wasm")
 
+    swift_args = [
+        "-target",
+        "wasm32-unknown-none-wasm",
+        "-enable-experimental-feature",
+        "Embedded",
+        "-enable-experimental-feature",
+        "Extern",
+        "-parse-stdlib",
+        "-wmo",
+        "-Osize",
+        "-c",
+        ctx.file.src.path,
+        "-o",
+        obj.path,
+    ]
+    if ctx.attr.module_name:
+        swift_args = ["-module-name", ctx.attr.module_name] + swift_args
+
     ctx.actions.run(
         executable = swiftc,
-        arguments = [
-            "-target",
-            "wasm32-unknown-none-wasm",
-            "-enable-experimental-feature",
-            "Embedded",
-            "-enable-experimental-feature",
-            "Extern",
-            "-parse-stdlib",
-            "-wmo",
-            "-Osize",
-            "-c",
-            ctx.file.src.path,
-            "-o",
-            obj.path,
-        ],
+        arguments = swift_args,
         inputs = depset([ctx.file.src, swiftc], transitive = [swift_inputs]),
         outputs = [obj],
         mnemonic = "SwiftWasmCompile",
@@ -130,6 +134,7 @@ swift_wasm_module = rule(
     attrs = {
         "src": attr.label(allow_single_file = [".swift"], mandatory = True),
         "exports": attr.string_list(mandatory = True),
+        "module_name": attr.string(default = ""),
     },
     toolchains = [
         "@bazel_tools//tools/cpp:toolchain_type",

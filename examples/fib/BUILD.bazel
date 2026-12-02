@@ -1,0 +1,158 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_java//java:java_library.bzl", "java_library")
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_swift//swift:swift_interop_hint.bzl", "swift_interop_hint")
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_zig//zig:defs.bzl", "zig_static_library")
+load("//bazel/toolchains/js:defs.bzl", "js_binary", "node_api_headers")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "fib_abi_hdr",
+    hdrs = ["fib_abi.h"],
+    aspect_hints = [":fib_abi_swift"],
+)
+
+swift_interop_hint(
+    name = "fib_abi_swift",
+    module_name = "FibAbi",
+)
+
+rust_static_library(
+    name = "fib_trace",
+    srcs = ["fib_trace.rs"],
+    crate_root = "fib_trace.rs",
+)
+
+# 1. C -> calls cpp_fib
+cc_library(
+    name = "c_fib",
+    srcs = ["c_fib.c"],
+    deps = [":fib_abi_hdr"],
+    alwayslink = True,
+)
+
+# 2. C++ -> calls js_fib directly!
+cc_library(
+    name = "cpp_fib",
+    srcs = ["cpp_fib.cc"],
+    deps = [":fib_abi_hdr"],
+    alwayslink = True,
+)
+
+# 4. Rust -> calls zig_fib
+rust_static_library(
+    name = "rust_fib",
+    srcs = ["rust_fib.rs"],
+    crate_root = "rust_fib.rs",
+)
+
+# 5. Zig -> calls swift_fib
+zig_static_library(
+    name = "zig_fib",
+    main = "zig_fib.zig",
+    zigopts = ["-fPIC"],
+)
+
+# 6. Swift -> calls go_fib
+swift_library(
+    name = "swift_fib",
+    srcs = ["swift_fib.swift"],
+    module_name = "PolyglotSwiftFib",
+    deps = [":fib_abi_hdr"],
+    alwayslink = True,
+)
+
+# 7. Go -> calls py_fib
+cc_library(
+    name = "go_bridge",
+    srcs = ["go_bridge.c"],
+    deps = [":fib_abi_hdr"],
+)
+
+# 8. Python -> calls java_fib
+cc_library(
+    name = "py_bridge",
+    srcs = ["py_bridge.c"],
+    deps = [
+        ":fib_abi_hdr",
+        "@rules_python//python/cc:current_py_cc_headers",
+    ],
+)
+
+# 9. Java -> calls c_fib (closing the 9-language ring!)
+java_library(
+    name = "java_fib",
+    srcs = ["JavaFib.java"],
+)
+
+cc_library(
+    name = "java_bridge",
+    srcs = ["java_bridge.c"],
+    deps = [
+        ":fib_abi_hdr",
+        "@rules_java//toolchains:jni",
+    ],
+)
+
+node_api_headers(
+    name = "node_api_hdrs",
+)
+
+cc_binary(
+    name = "polyglot_fib_napi.node",
+    srcs = ["js_napi.cc"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-Wl,-undefined,dynamic_lookup",
+        ],
+        "//conditions:default": [
+            "-ldl",
+        ],
+    }),
+    linkshared = True,
+    deps = [
+        ":c_fib",
+        ":cpp_fib",
+        ":fib_abi_hdr",
+        ":fib_trace",
+        ":go_bridge",
+        ":java_bridge",
+        ":node_api_hdrs",
+        ":py_bridge",
+        ":rust_fib",
+        ":swift_fib",
+        ":zig_fib",
+    ],
+)
+
+js_binary(
+    name = "polyglot_fib",
+    data = [
+        ":java_fib",
+        ":polyglot_fib_napi.node",
+        "py_fib.py",
+        "//examples/fib/go:go_fib",
+        "@swift_toolchains//:linux_runtime_libs",
+    ],
+    entry_point = "run_fib.mjs",
+    env = {
+        "GODEBUG": "asyncpreemptoff=1",
+        "POLYGLOT_FIB_ADDON": "$(rootpath :polyglot_fib_napi.node)",
+        "POLYGLOT_FIB_GO_LIB": "$(rootpath //examples/fib/go:go_fib)",
+        "POLYGLOT_FIB_JAVA_JAR": "$(rootpath :java_fib)",
+        "POLYGLOT_FIB_PY_DIR": "examples/fib",
+    },
+    include_java_runtime = True,
+    include_python_runtime = True,
+)
+
+sh_test(
+    name = "polyglot_fib_test",
+    srcs = ["fib_test.sh"],
+    args = ["$(rootpath :polyglot_fib)"],
+    data = [":polyglot_fib"],
+)
