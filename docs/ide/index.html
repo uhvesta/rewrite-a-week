@@ -1,218 +1,86 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>polyglot-bazel — Remote Polyglot IDE (Bazel + 9 Languages in WebAssembly)</title>
+  <title>polyglot-bazel — VS Code Remote IDE</title>
   <link rel="stylesheet" href="ide.css">
 </head>
 <body>
-  <div id="ide-app" class="ide-shell">
-    <!-- Top Title / Command Bar -->
-    <header class="ide-titlebar">
-      <div class="ide-title-left">
-        <a class="ide-back-docs" href="../" title="Back to documentation">← Docs</a>
-        <span class="ide-brand">
-          <span class="ide-brand-dot"></span>
-          <strong>polyglot-bazel</strong>
-          <span class="ide-brand-sub">Remote IDE · Bazel + WASM</span>
-        </span>
-        <div class="ide-templates" role="tablist" aria-label="Workspace templates">
-          <button type="button" class="ide-tpl-btn is-active" data-tpl="ring" title="Clean 9-language Fibonacci Bazel workspace">
-            9-Lang Fib Ring
-          </button>
-          <button type="button" class="ide-tpl-btn" data-tpl="bazel_copts" title="Edit BUILD.bazel copts (-DFIB_BOOST=1) & entry point live">
-            Bazel copts + C++ Entry
-          </button>
-          <button type="button" class="ide-tpl-btn" data-tpl="rewired_glue" title="Edit glue/wasm_imports.js to intercept C++ -> JS calls">
-            Rewired FFI Glue
-          </button>
-        </div>
+  <div class="vsc-shell">
+    <!-- Minimal VS Code Titlebar -->
+    <header class="vsc-titlebar">
+      <div class="vsc-title-left">
+        <a class="vsc-back" href="../" title="Back to docs">←</a>
+        <span class="vsc-title">polyglot-bazel</span>
       </div>
-
-      <div class="ide-title-center">
-        <button type="button" class="ide-quickopen-btn" id="btn-quickopen" title="Quick Open file (Cmd/Ctrl+P)">
-          <span>Quick open file (BUILD.bazel, glue/, src/)…</span>
-          <kbd>⌘P</kbd>
-        </button>
-      </div>
-
-      <div class="ide-title-right">
-        <div class="ide-run-group">
-          <label class="ide-n-wrap" title="Argument passed to bazel run //:polyglot_fib -- <n> (0..50)">
-            <span id="run-entry-label">c_fib(</span>
-            <input type="number" id="fib-n" value="10" min="0" max="50" aria-label="Fibonacci n">
-            <span>)</span>
-          </label>
-          <button type="button" class="ide-run-btn" id="btn-run" title="Run bazel run //:polyglot_fib (Cmd/Ctrl+Enter)">
-            ▶ bazel run
-          </button>
-        </div>
-        <button type="button" class="ide-icon-btn" id="btn-theme" title="Toggle dark/light theme">◐</button>
-        <a class="ide-gh-btn" href="https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib" target="_blank" rel="noopener" title="View full native Bazel repo on GitHub">
-          Native Repo ↗
-        </a>
+      <div class="vsc-title-right">
+        <label class="vsc-arg" title="Input n for bazel run //:polyglot_fib -- n">
+          <span id="entry-label">c_fib(</span><input type="number" id="fib-n" value="10" min="0" max="50" aria-label="n"><span>)</span>
+        </label>
+        <button type="button" class="vsc-run-btn" id="btn-run" title="Run (Cmd/Ctrl+Enter)">▶ Run</button>
+        <a class="vsc-link" href="https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib" target="_blank" rel="noopener">GitHub ↗</a>
       </div>
     </header>
 
-    <!-- Main Workbench Body -->
-    <div class="ide-body">
-      <!-- Activity Bar -->
-      <nav class="ide-activity" aria-label="Activity bar">
-        <button type="button" class="ide-act-btn is-active" id="act-explorer" title="Toggle Explorer Sidebar">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>
-        </button>
-        <button type="button" class="ide-act-btn" id="act-search" title="Quick Open File (Cmd/Ctrl+P)">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-        </button>
-        <button type="button" class="ide-act-btn" id="act-debug" title="Toggle Bottom Debugger & Bazel Terminal">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        </button>
-        <span class="ide-act-spacer"></span>
-        <a class="ide-act-btn" href="../playground/" title="Open Inline Playground">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 10l3 2-3 2M13 14h3"/></svg>
-        </a>
-      </nav>
-
-      <!-- Left File Explorer Sidebar -->
-      <aside class="ide-sidebar" id="ide-sidebar" aria-label="Minimal Bazel Workspace Explorer">
-        <div class="ide-side-header">
-          <span class="ide-side-title">WORKSPACE · POLYGLOT-BAZEL</span>
-          <div class="ide-side-actions">
-            <button type="button" class="ide-tiny-btn" id="btn-reset-ws" title="Reset entire workspace to template defaults">↺</button>
-            <button type="button" class="ide-tiny-btn" id="btn-collapse-all" title="Collapse all folders">⊟</button>
-            <button type="button" class="ide-tiny-btn" id="btn-expand-all" title="Expand all folders">⊞</button>
-          </div>
-        </div>
-        <div class="ide-filter-box">
-          <input type="text" id="tree-filter" placeholder="Filter files (BUILD, glue, abi, cpp)…" autocomplete="off">
-        </div>
-        <div class="ide-live-legend">
-          Edit <strong>BUILD.bazel</strong>, <strong>abi/</strong>, <strong>glue/</strong>, or <strong>src/</strong> — every <span class="ide-pill-live">LIVE</span> file compiles &amp; runs in-browser!
-        </div>
-        <div class="ide-tree" id="ide-tree"></div>
+    <!-- Main VS Code Workbench -->
+    <div class="vsc-workbench">
+      <!-- Left File Tree -->
+      <aside class="vsc-sidebar" id="vsc-sidebar" aria-label="Explorer">
+        <div class="vsc-side-head">EXPLORER</div>
+        <div class="vsc-tree" id="vsc-tree"></div>
       </aside>
 
-      <!-- Sidebar Resize Handle -->
-      <div class="ide-vsplit" id="vsplit" title="Drag to resize sidebar"></div>
+      <div class="vsc-vsplit" id="vsplit"></div>
 
-      <!-- Right: Editor + Resizable Bottom Debugger/Bazel Terminal -->
-      <main class="ide-main">
-        <!-- Open File Tabs -->
-        <div class="ide-tabbar" id="ide-tabbar" role="tablist"></div>
+      <!-- Right: Monaco Editor + Console Output -->
+      <main class="vsc-main">
+        <div class="vsc-tabs" id="vsc-tabs" role="tablist"></div>
+        <div class="vsc-editor" id="vsc-editor"></div>
 
-        <!-- Breadcrumb + Per-file Actions -->
-        <div class="ide-breadcrumb">
-          <div class="ide-bc-left">
-            <span class="ide-bc-dot" id="bc-dot"></span>
-            <span class="ide-bc-path" id="bc-path">src › cpp_fib.cc</span>
-            <span class="ide-bc-badge" id="bc-badge"></span>
+        <div class="vsc-hsplit" id="hsplit"></div>
+
+        <section class="vsc-console" id="vsc-console">
+          <div class="vsc-console-head">
+            <span class="vsc-console-title">TERMINAL</span>
+            <span class="vsc-console-status" id="console-status"></span>
+            <button type="button" class="vsc-console-btn" id="btn-clear">Clear</button>
           </div>
-          <div class="ide-bc-right">
-            <span class="ide-bc-hint">Click any <span class="ide-hint-u">underlined call</span> to jump across languages</span>
-            <button type="button" class="ide-bc-btn" id="btn-revert" hidden>Revert File</button>
-            <a class="ide-bc-btn" id="btn-file-gh" href="https://github.com/uhvesta/rewrite-a-week/tree/main/examples/fib" target="_blank" rel="noopener">GitHub ↗</a>
-          </div>
-        </div>
-
-        <!-- CodeMirror 6 Editor Container -->
-        <div class="ide-editor-wrap" id="ide-editor"></div>
-
-        <!-- Horizontal Splitter -->
-        <div class="ide-hsplit" id="hsplit" title="Drag to resize bottom panel"></div>
-
-        <!-- Bottom Panel: Bazel Terminal / Call Stack Debugger / FFI Ring -->
-        <section class="ide-bottom" id="ide-bottom">
-          <div class="ide-bottom-bar">
-            <div class="ide-btabs">
-              <button type="button" class="ide-btab is-active" data-btab="debugger">Call Stack Debugger</button>
-              <button type="button" class="ide-btab" data-btab="terminal">Bazel Terminal</button>
-              <button type="button" class="ide-btab" data-btab="ring">9-Language FFI Ring</button>
-            </div>
-            <div class="ide-bottom-status" id="bottom-status">Ready · Edit BUILD.bazel, abi/fib_abi.h, glue/*, or src/* and click ▶ bazel run</div>
-            <div class="ide-bottom-ctrls">
-              <button type="button" class="ide-tiny-btn" id="btn-toggle-bottom" title="Toggle panel size">⇕</button>
-            </div>
-          </div>
-          <div class="ide-progress" id="ide-progress" hidden><div class="ide-progress-fill"></div></div>
-
-          <!-- Panel 1: Interactive Call Stack Debugger -->
-          <div class="ide-bpanel" id="bpanel-debugger">
-            <div class="ide-debugger-empty" id="debugger-empty">
-              <p>This is a <strong>minimal, 100%-live Polyglot Bazel workspace</strong> running directly in your browser. Click <strong>▶ bazel run</strong> above (or type <code>bazel run //:polyglot_fib -- 10</code> in the <strong>Bazel Terminal</strong> tab) to parse <code>BUILD.bazel</code>, compile your edits with real WebAssembly toolchains (LLVM 22 clang/clang++, Go 1.27, Pyodide CPython, OpenJDK 27), link via your <code>glue/wasm_imports.js</code>, and step through the live 9-language call stack.</p>
-              <p class="ide-muted">Try editing <code>BUILD.bazel</code> (e.g. <code>copts = ["-Os", "-DFIB_BOOST=1"]</code> or <code>entry = "cpp_fib"</code>), <code>abi/fib_abi.h</code>, <code>glue/wasm_imports.js</code>, <code>glue/PolyglotDriver.java</code>, or any source file in <code>src/</code>!</p>
-            </div>
-            <div class="ide-debugger-body" id="debugger-body" hidden>
-              <div class="ide-playbar">
-                <button type="button" class="ide-step-btn" id="step-first" title="First event">⏮</button>
-                <button type="button" class="ide-step-btn" id="step-prev" title="Previous event">◀ Prev</button>
-                <button type="button" class="ide-step-btn" id="step-play" title="Play / Pause">▶ Play</button>
-                <button type="button" class="ide-step-btn" id="step-next" title="Next event">Next ▶</button>
-                <button type="button" class="ide-step-btn" id="step-last" title="Last event">⏭</button>
-                <input type="range" class="ide-scrub" id="step-scrub" min="0" max="0" value="0">
-                <span class="ide-step-label" id="step-label">Event 0 / 0</span>
-                <span class="ide-summary-inline" id="summary-inline"></span>
-              </div>
-              <div class="ide-dbg-grid">
-                <div class="ide-dbg-col">
-                  <div class="ide-col-title">Live Nested Call Stack (click any frame to open its file)</div>
-                  <div class="ide-nested-stack" id="nested-stack"></div>
-                </div>
-                <div class="ide-dbg-col">
-                  <div class="ide-col-title">Current FFI Transition</div>
-                  <div class="ide-hop-detail" id="hop-detail"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Panel 2: Interactive Bazel Terminal -->
-          <div class="ide-bpanel ide-terminal" id="bpanel-terminal" hidden>
-            <pre class="ide-term-out" id="term-out"># Welcome to the in-browser Bazel + WASM Terminal!
-# Try typing:
-#   bazel query //...
-#   bazel build //:all
-#   bazel run //:polyglot_fib -- 10
-#   bazel clean
+          <div class="vsc-progress" id="vsc-progress" hidden><div class="vsc-progress-fill"></div></div>
+          <pre class="vsc-output" id="vsc-output">$ bazel run //:polyglot_fib -- 10
+Ready. Edit BUILD.bazel, abi/fib_abi.h, glue/*, or src/* and press ▶ Run (or Cmd/Ctrl+Enter).
 </pre>
-            <form class="ide-term-form" id="term-form">
-              <span class="ide-term-prompt">polyglot-bazel $</span>
-              <input type="text" class="ide-term-input" id="term-input" placeholder="bazel run //:polyglot_fib -- 10" autocomplete="off">
-            </form>
-          </div>
-
-          <!-- Panel 3: Visual 9-Language FFI Ring & Glue Map -->
-          <div class="ide-bpanel" id="bpanel-ring" hidden>
-            <div class="ide-ring-wrap" id="ring-wrap"></div>
-          </div>
+          <form class="vsc-prompt-row" id="term-form">
+            <span class="vsc-prompt">$</span>
+            <input type="text" id="term-input" placeholder="bazel run //:polyglot_fib -- 10 | bazel query //... | bazel clean" autocomplete="off">
+          </form>
         </section>
       </main>
     </div>
 
-    <!-- Bottom VS Code-style Status Bar -->
-    <footer class="ide-statusbar">
-      <div class="ide-sb-left">
-        <span class="ide-sb-remote">⚡ bazel-browser: wasm32</span>
-        <span class="ide-sb-item" id="sb-target">//:polyglot_fib</span>
-        <span class="ide-sb-item" id="sb-coi">SAB: checking…</span>
-        <span class="ide-sb-item" id="sb-files">15 workspace files</span>
+    <!-- Classic VS Code Status Bar -->
+    <footer class="vsc-statusbar">
+      <div class="vsc-sb-left">
+        <span class="vsc-sb-remote">⌘ bazel-wasm</span>
+        <span id="sb-target">//:polyglot_fib</span>
       </div>
-      <div class="ide-sb-right">
-        <span class="ide-sb-item" id="sb-lang">C++</span>
-        <span class="ide-sb-item" id="sb-cursor">Ln 1, Col 1</span>
-        <span class="ide-sb-item">LLVM 22 · Go 1.27 · Pyodide · OpenJDK 27</span>
+      <div class="vsc-sb-right">
+        <span id="sb-cursor">Ln 1, Col 1</span>
+        <span>UTF-8</span>
+        <span id="sb-lang">C++</span>
       </div>
     </footer>
   </div>
 
-  <!-- Quick Open Modal (Cmd/Ctrl+P) -->
-  <div class="ide-modal-backdrop" id="quickopen-modal" hidden>
-    <div class="ide-modal">
-      <input type="text" id="quickopen-input" placeholder="Type a file path (BUILD.bazel, fib_abi.h, wasm_imports.js, cpp_fib.cc)…" autocomplete="off">
-      <div class="ide-modal-list" id="quickopen-list"></div>
+  <!-- Quick Open (Cmd/Ctrl+P) -->
+  <div class="vsc-qo-backdrop" id="qo-modal" hidden>
+    <div class="vsc-qo">
+      <input type="text" id="qo-input" placeholder="Go to file…" autocomplete="off">
+      <div class="vsc-qo-list" id="qo-list"></div>
     </div>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
   <script type="module" src="ide.js"></script>
 </body>
 </html>
