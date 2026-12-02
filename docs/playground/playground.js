@@ -860,7 +860,7 @@ function mount(root) {
 
     <div class="pg-toolbar pg-toolbar--fib">
       <label class="pg-field">Compute <code>c_fib(n)</code>
-        <input type="number" class="pg-fib-n" value="10" min="0" max="12" aria-label="Fibonacci n">
+        <input type="number" class="pg-fib-n" value="10" min="0" max="50" aria-label="Fibonacci n">
       </label>
       <div class="pg-fib-presets">
         <button type="button" class="pg-fib-quick" data-n="5">n=5 (5)</button>
@@ -1253,7 +1253,7 @@ function mount(root) {
   }
 
   const updateRunBtnLabels = () => {
-    const nVal = Math.max(0, Math.min(12, Number($(".pg-fib-n").value) || 0));
+    const nVal = Math.max(0, Math.min(50, Number($(".pg-fib-n").value) || 0));
     $(".pg-runbtn").textContent = runningId ? "Stop" : `Run c_fib(${nVal})`;
     $(".pg-runbtn-chain").textContent = runningId ? "Stop" : "Run Chain";
   };
@@ -1273,8 +1273,8 @@ function mount(root) {
 
     if (appMode === "fib") {
       const n = Number($(".pg-fib-n").value);
-      if (!Number.isInteger(n) || n < 0 || n > 12) {
-        setStatus("Choose an integer n between 0 and 12 (n=10 wraps all 9 languages around Java → C!).", "error");
+      if (!Number.isInteger(n) || n < 0 || n > 50) {
+        setStatus("Choose an integer n between 0 and 50 (note: naive recursion is O(1.618^n); click Stop anytime).", "error");
         return;
       }
       setStatus(`Starting WebAssembly toolchains for c_fib(${n})…`, "", -1);
